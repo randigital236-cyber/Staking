@@ -1,4 +1,15 @@
-// transactions.js - OPTIMIZED (LOW FIREBASE BANDWIDTH)
+// transactions.js - v3 (2026 redesign) - LOW FIREBASE BANDWIDTH
+//
+// v3 (vs previous):
+//   - New design (same app shell as the dashboard).
+//   - New types shown properly: Swap (RND → Swap Wallet USDT),
+//     Rank Reward, withdrawal fee details (requested / fee / you receive),
+//     package payment breakdown (Deposit / Referral / Swap wallet).
+//   - New filters: Swaps, Rank Rewards. Totals include Swaps, Rank
+//     Rewards and Withdrawal Fees.
+//   - Profile no longer downloads the whole directReferrals list
+//     (only teamStructure/level1 for the badge).
+//   Unchanged: latest 20 live, "Load older" pages of 20, totals only on button.
 // Firebase v10 Modular SDK - Realtime Database
 //
 // IMPORTANT: Firebase Rules me ".indexOn": ["timestamp"] zaroor lagayein
@@ -108,46 +119,17 @@ function statusOf(t) {
 function showToast(message, type = 'success') {
     const container = $('toastContainer');
     if (!container) return;
-
     const toast = document.createElement('div');
-    toast.className = `toast-custom ${type}`;
-    const icon = type === 'success' ? 'bi-check-circle-fill text-success' : 'bi-exclamation-triangle-fill text-danger';
-
-    const i = document.createElement('i');
-    i.className = `bi ${icon}`;
-    const span = document.createElement('span');
-    span.className = 'toast-msg';
-    span.textContent = message;
-    toast.appendChild(i);
-    toast.appendChild(span);
-
-    toast.style.cssText = `
-        background: rgba(19,34,55,0.95);
-        backdrop-filter: blur(10px);
-        border: 1px solid ${type === 'success' ? 'rgba(46,204,113,0.3)' : 'rgba(239,68,68,0.3)'};
-        border-radius: 12px;
-        padding: 12px 20px;
-        margin-bottom: 10px;
-        color: #fff;
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        font-size: 0.9rem;
-        transform: translateX(120%);
-        transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1);
-        box-shadow: 0 10px 40px rgba(0,0,0,0.5);
-        min-width: 280px;
-        max-width: 450px;
-        z-index: 9999;
-    `;
+    toast.className = `toast-custom ${type === 'success' ? 'success' : 'error'}`;
+    const icon = document.createElement('i');
+    icon.className = 'bi ' + (type === 'success' ? 'bi-check-circle-fill text-success' : 'bi-exclamation-triangle-fill text-danger');
+    const msg = document.createElement('span');
+    msg.className = 'toast-msg';
+    msg.textContent = message;
+    toast.append(icon, msg);
+    while (container.children.length >= 3) container.firstElementChild.remove();
     container.appendChild(toast);
-
-    requestAnimationFrame(() => { toast.style.transform = 'translateX(0)'; });
-
-    setTimeout(() => {
-        toast.style.transform = 'translateX(120%)';
-        setTimeout(() => toast.remove(), 400);
-    }, 5000);
+    setTimeout(() => { toast.style.opacity = '0'; setTimeout(() => toast.remove(), 300); }, 3500);
 }
 
 // ============================================================
@@ -173,6 +155,8 @@ function closeSidebar() {
 }
 
 if (sidebarToggle) sidebarToggle.addEventListener('click', openSidebar);
+$('bottomMenuBtn')?.addEventListener('click', openSidebar);
+window.addEventListener('resize', () => { if (window.innerWidth > 991) closeSidebar(); });
 if (sidebarClose) sidebarClose.addEventListener('click', closeSidebar);
 if (sidebarOverlay) sidebarOverlay.addEventListener('click', closeSidebar);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSidebar(); });
@@ -237,8 +221,8 @@ function extractPackageName(description) {
 // ============================================================
 // 🔥 TYPE MAPS
 // ============================================================
-const NEGATIVE_TYPES = ['withdrawal', 'transfer_sent', 'admin_debit'];
-const POSITIVE_TYPES = ['deposit', 'transfer_received', 'referral_commission', 'daily_release', 'pending_release', 'admin_credit', 'bonus', 'package_completed'];
+const NEGATIVE_TYPES = ['withdrawal', 'transfer_sent', 'admin_debit', 'package', 'direct_offer_withdrawal'];
+const POSITIVE_TYPES = ['deposit', 'transfer_received', 'referral_commission', 'daily_release', 'pending_release', 'admin_credit', 'bonus', 'package_completed', 'rank_reward', 'direct_offer_reward'];
 
 function getTypeIcon(type) {
     const map = {
@@ -253,9 +237,13 @@ function getTypeIcon(type) {
         admin_credit: 'bi-plus-circle',
         admin_debit: 'bi-dash-circle',
         bonus: 'bi-gift',
-        package_completed: 'bi-check-circle'
+        package_completed: 'bi-check-circle',
+        swap: 'bi-arrow-repeat',
+        rank_reward: 'bi-trophy',
+        direct_offer_reward: 'bi-gift',
+        direct_offer_withdrawal: 'bi-arrow-up-circle'
     };
-    return map[type] || 'bi-circle';
+    return map[type] || 'bi-receipt';
 }
 
 function getTypeClass(type) {
@@ -271,9 +259,13 @@ function getTypeClass(type) {
         admin_credit: 'admin',
         admin_debit: 'admin',
         bonus: 'bonus',
-        package_completed: 'package'
+        package_completed: 'package',
+        swap: 'swap',
+        rank_reward: 'bonus',
+        direct_offer_reward: 'bonus',
+        direct_offer_withdrawal: 'withdraw'
     };
-    return map[type] || 'deposit';
+    return map[type] || 'neutral';
 }
 
 function getTypeLabel(type) {
@@ -289,9 +281,13 @@ function getTypeLabel(type) {
         admin_credit: 'Admin Credit',
         admin_debit: 'Admin Debit',
         bonus: 'Bonus Credit',
-        package_completed: 'Package Completed'
+        package_completed: 'Package Completed',
+        swap: 'Swap RND → USDT',
+        rank_reward: 'Rank Reward',
+        direct_offer_reward: 'Direct Offer Reward',
+        direct_offer_withdrawal: 'Direct Offer Withdrawal'
     };
-    return map[type] || type || 'Transaction';
+    return map[type] || String(type || 'Transaction').replace(/_/g, ' ');
 }
 
 function getAmountClass(type) {
@@ -394,11 +390,12 @@ async function loadProfile(uid) {
         if (cached && Date.now() - cached.t < PROFILE_TTL) return cached.data;
     } catch (e) { /* ignore */ }
 
-    const fields = ['name', 'username', 'referralCode', 'totalReferrals', 'directReferrals'];
+    const fields = ['name', 'username', 'referralCode', 'totalReferrals'];
     const snaps = await Promise.all(fields.map((f) => get(ref(db, `users/${uid}/${f}`))));
     const data = {};
     fields.forEach((f, i) => { data[f] = snaps[i].exists() ? snaps[i].val() : null; });
 
+    try { data.level1 = (await get(ref(db, `users/${uid}/teamStructure/level1`))).val(); } catch (e) { data.level1 = null; }
     try { sessionStorage.setItem(key, JSON.stringify({ t: Date.now(), data })); } catch (e) { /* ignore */ }
     return data;
 }
@@ -455,7 +452,6 @@ function setupRealTimeListener(uid) {
         if (isInitialLoad) {
             hasMore = count >= PAGE_SIZE;
             isInitialLoad = false;
-            showToast(`✅ ${txMap.size} recent transactions loaded`, 'success');
         }
 
         scheduleRender();
@@ -510,7 +506,10 @@ function computeSummary(list) {
         totalWithdrawals: sumBy((t) => t.type === 'withdrawal' && ['approved', 'completed', 'success'].includes(statusOf(t))),
         totalReferralIncome: sumBy((t) => t.type === 'referral_commission'),
         totalRelease: sumBy((t) => t.type === 'daily_release' || t.type === 'pending_release'),
-        totalBonus: sumBy((t) => t.type === 'bonus'),
+        totalBonus: sumBy((t) => t.type === 'bonus' || t.type === 'direct_offer_reward'),
+        totalRank: sumBy((t) => t.type === 'rank_reward'),
+        totalSwapUsdt: list.filter((t) => t.type === 'swap').reduce((s, t) => s + num(t.amountOut ?? t.amount), 0),
+        totalFees: list.filter((t) => t.type === 'withdrawal' && !['rejected', 'failed'].includes(statusOf(t))).reduce((s, t) => s + num(t.feeAmount), 0),
         count: list.length
     };
 }
@@ -555,51 +554,27 @@ function renderSummary() {
 
     if (!summaryData) {
         wrap.innerHTML = `
-            <div class="summary-stats">
-                <div class="stat-box" style="grid-column:1/-1;text-align:center;">
-                    <div class="label mb-2">📊 Totals — Deposits, Withdrawals, Referral, Release, Bonus</div>
-                    <button class="filter-btn" id="loadSummaryBtn" ${summaryLoading ? 'disabled' : ''}>
-                        <i class="bi bi-calculator"></i> ${summaryLoading ? 'Calculating...' : 'Show Totals'}
-                    </button>
-                    <div class="label mt-2" style="font-size:0.7rem;opacity:0.7;">Poori history ek baar load hogi</div>
-                </div>
-            </div>`;
+          <div class="tx-sum-empty">
+            <div><b><i class="bi bi-calculator"></i> All-time totals</b><span>Deposits, withdrawals, referral income, releases, swaps and rewards. Loads your full history once.</span></div>
+            <button class="btn-outline-custom" id="loadSummaryBtn" ${summaryLoading ? 'disabled' : ''}>${summaryLoading ? '<span class="spinner-border spinner-border-sm"></span> Calculating...' : '<i class="bi bi-bar-chart"></i> Show Totals'}</button>
+          </div>`;
         return;
     }
 
     const s = summaryData;
+    const box = (val, label, c) => `<div class="tx-sum"><div class="n" style="color:${c}">${val}</div><div class="l">${label}</div></div>`;
     wrap.innerHTML = `
-        <div class="summary-stats">
-            <div class="stat-box">
-                <div class="num green">${s.totalDeposits.toFixed(2)}</div>
-                <div class="label">💰 Total Deposits</div>
-            </div>
-            <div class="stat-box">
-                <div class="num gold">${s.totalWithdrawals.toFixed(2)}</div>
-                <div class="label">🏦 Total Withdrawn</div>
-            </div>
-            <div class="stat-box">
-                <div class="num purple">${s.totalReferralIncome.toFixed(2)}</div>
-                <div class="label">👥 Referral Income</div>
-            </div>
-            <div class="stat-box">
-                <div class="num" style="color:#34d399;">${s.totalRelease.toFixed(2)}</div>
-                <div class="label">📈 Total Release (Daily + Pending)</div>
-            </div>
-            <div class="stat-box">
-                <div class="num pink">${s.totalBonus.toFixed(2)}</div>
-                <div class="label">🎁 Bonus Received</div>
-            </div>
-            <div class="stat-box">
-                <div class="num blue">${s.count}</div>
-                <div class="label">📋 Total Transactions</div>
-            </div>
-        </div>
-        <div class="text-end mt-2">
-            <button class="filter-btn" id="loadSummaryBtn" ${summaryLoading ? 'disabled' : ''}>
-                <i class="bi bi-arrow-clockwise"></i> ${summaryLoading ? 'Refreshing...' : 'Refresh Totals'}
-            </button>
-        </div>`;
+      <div class="tx-sum-grid">
+        ${box('$' + s.totalDeposits.toFixed(2), 'Total deposits', 'var(--rnd-green)')}
+        ${box(s.totalWithdrawals.toFixed(2), 'Withdrawn (approved)', 'var(--rnd-gold)')}
+        ${box('$' + s.totalReferralIncome.toFixed(2), 'Referral income', 'var(--rnd-violet)')}
+        ${box(s.totalRelease.toFixed(2) + ' RND', 'Released (daily + pending)', 'var(--rnd-blue)')}
+        ${box('$' + num(s.totalSwapUsdt).toFixed(2), 'Swapped to Swap Wallet', 'var(--rnd-cyan)')}
+        ${box('$' + (num(s.totalRank) + num(s.totalBonus)).toFixed(2), 'Rank rewards + bonus', 'var(--rnd-pink)')}
+        ${box(num(s.totalFees).toFixed(2), 'Withdrawal fees', 'var(--rnd-red)')}
+        ${box(String(s.count), 'Total transactions', 'var(--rnd-text)')}
+      </div>
+      <div class="tx-sum-foot"><button class="btn-outline-custom btn-sm" id="loadSummaryBtn" ${summaryLoading ? 'disabled' : ''}><i class="bi bi-arrow-clockwise"></i> ${summaryLoading ? 'Refreshing...' : 'Refresh Totals'}</button></div>`;
 }
 
 // ============================================================
@@ -614,7 +589,9 @@ function matchesFilter(t, filter) {
         case 'transfer': return t.type === 'transfer_sent' || t.type === 'transfer_received';
         case 'referral': return t.type === 'referral_commission';
         case 'release': return t.type === 'daily_release' || t.type === 'pending_release';
-        case 'bonus': return t.type === 'bonus';
+        case 'bonus': return t.type === 'bonus' || t.type === 'direct_offer_reward';
+        case 'swap': return t.type === 'swap';
+        case 'rank': return t.type === 'rank_reward';
         case 'admin': return t.type === 'admin_credit' || t.type === 'admin_debit';
         default: return true;
     }
@@ -699,7 +676,13 @@ function renderRow(t) {
                 ${hasNum(t.totalRND) && Number(t.totalRND) ? `| Total: ${Number(t.totalRND).toFixed(2)} RND` : ''}
                 ${hasNum(t.dailyRelease) && Number(t.dailyRelease) ? `| Daily: ${Number(t.dailyRelease).toFixed(4)} RND` : ''}
                 ${t.completedDate ? `| Completed: ${esc(formatDateShort(t.completedDate))}` : ''}
-            </div>`;
+            </div>
+            ${(hasNum(t.depositWalletPaid) || hasNum(t.swapWalletPaid) || hasNum(t.referralWalletPaid)) ? `
+            <div class="pay-chips">
+              ${num(t.depositWalletPaid) > 0 ? `<span class="pc dep">Deposit $${num(t.depositWalletPaid).toFixed(2)}</span>` : ''}
+              ${num(t.referralWalletPaid) > 0 ? `<span class="pc ref">Referral $${num(t.referralWalletPaid).toFixed(2)}</span>` : ''}
+              ${num(t.swapWalletPaid) > 0 ? `<span class="pc swp">Swap $${num(t.swapWalletPaid).toFixed(2)}</span>` : ''}
+            </div>` : ''}`;
         if (!description) description = `${pkgName} purchase`;
     }
     else if (t.type === 'deposit') {
@@ -716,7 +699,12 @@ function renderRow(t) {
                 <i class="bi bi-wallet2"></i> ${t.walletAddress ? esc(String(t.walletAddress).substring(0, 16)) + '...' : 'External Wallet'}
                 ${t.network ? `| Network: ${esc(t.network)}` : ''}
                 ${t.txHash ? `| TX: <span style="font-family:monospace;font-size:0.6rem;color:#60a5fa;">${esc(String(t.txHash).substring(0, 14))}...</span>` : ''}
-            </div>`;
+            </div>
+            ${hasNum(t.netAmount) ? `
+            <div class="fee-line">From ${esc(t.walletType === 'swapWallet' ? 'Swap Wallet' : t.walletType === 'referralWallet' ? 'Referral Wallet' : t.walletType === 'rndWallet' ? 'RND Wallet' : 'wallet')}
+              • Fee ${esc(String(t.feePercentage ?? ''))}% (${num(t.feeAmount).toFixed(t.currency === 'RND' ? 4 : 2)})
+              • <b>You receive ${num(t.netAmount).toFixed(t.currency === 'RND' ? 4 : 2)} ${esc(t.currency || '')}</b></div>` : ''}
+            ${t.refunded ? `<div class="fee-line ok">↩ Refunded ${num(t.refundedAmount).toFixed(t.currency === 'RND' ? 4 : 2)} ${esc(t.currency || '')}</div>` : ''}`;
         if (!description) description = 'Withdrawal request';
     }
     else if (t.type === 'transfer_sent' || t.type === 'transfer_received') {
@@ -743,6 +731,19 @@ function renderRow(t) {
             </div>`;
         if (!description) description = `Level ${level || 1} referral commission`;
     }
+    else if (t.type === 'swap') {
+        const inAmt = num(t.amountIn);
+        const outAmt = num(t.amountOut ?? t.amount);
+        const dest = t.to === 'swapWallet' ? 'Swap Wallet' : t.to === 'depositWallet' ? 'Deposit Wallet' : t.to === 'referralWallet' ? 'Referral Wallet' : 'wallet';
+        extraHtml = `
+            <div class="swap-line"><span class="neg">−${inAmt.toFixed(4)} RND</span><i class="bi bi-arrow-right"></i><span class="pos">+${outAmt.toFixed(2)} USDT</span><span class="to">to ${esc(dest)}</span></div>
+            ${hasNum(t.swapRate || t.liveRate) ? `<div class="sub-detail">Rate $${num(t.swapRate || t.liveRate).toFixed(4)} / RND${t.rateSource === 'fallback' ? ' (admin rate)' : ''}</div>` : ''}`;
+        if (!description) description = 'RND swapped to USDT';
+    }
+    else if (t.type === 'rank_reward') {
+        extraHtml = `<div class="sub-detail"><i class="bi bi-trophy"></i> ${esc(t.rank || 'Rank')} • credited to Deposit Wallet</div>`;
+        if (!description) description = `${t.rank || 'Rank'} reward`;
+    }
     else if (t.type === 'bonus') {
         extraHtml = `
             <div class="sub-detail">
@@ -763,30 +764,22 @@ function renderRow(t) {
         if (!description) description = `Admin ${action}`;
     }
 
-    const refNum = t.id ? String(t.id).substring(0, 8) : 'N/A';
-    const currency = t.currency || 'USDT';
-    const amountDisplay = num(t.amount).toFixed(currency === 'RND' ? 4 : 2);
+    const refNum = t.id ? String(t.id).substring(0, 10) : 'N/A';
+    const currency = t.type === 'swap' ? 'USDT' : (t.currency || 'USDT');
+    const shownAmount = t.type === 'swap' ? num(t.amountOut ?? t.amount) : (t.type === 'withdrawal' ? num(t.requestedAmount ?? t.amount) : num(t.amount));
+    const amountDisplay = shownAmount.toFixed(currency === 'RND' ? 4 : 2);
 
     return `
-        <div class="transaction-item">
-            <div class="d-flex align-items-center gap-3" style="flex:1;min-width:0;">
-                <div class="type-icon ${iconClass}">
-                    <i class="bi ${icon}"></i>
-                </div>
-                <div class="info">
-                    <h6>${esc(label)}</h6>
-                    <div class="sub-detail">${esc(description)}</div>
-                    ${extraHtml}
-                    <div class="from-to">
-                        <i class="bi bi-clock"></i> ${esc(formatDate(t.timestamp))}
-                        ${t.packageId ? ` | ID: ${esc(String(t.packageId).substring(0, 10))}...` : ''}
-                    </div>
-                </div>
+        <div class="tx-row">
+            <div class="type-icon ${iconClass}"><i class="bi ${icon}"></i></div>
+            <div class="info">
+                <div class="tx-title">${esc(label)}</div>
+                <div class="sub-detail">${esc(description)}</div>
+                ${extraHtml}
+                <div class="from-to"><i class="bi bi-clock"></i> ${esc(formatDate(t.timestamp))}${t.packageId ? ` • ID: ${esc(String(t.packageId).substring(0, 12))}…` : ''}</div>
             </div>
             <div class="amount-section">
-                <div class="amount ${amountClass}">
-                    ${sign}${amountDisplay} ${esc(currency)}
-                </div>
+                <div class="amount ${t.type === 'swap' ? 'positive' : amountClass}">${t.type === 'swap' ? '+' : sign}${amountDisplay} ${esc(currency)}</div>
                 <div class="status ${statusClass}">${esc(statusLabel)}</div>
                 <div class="date">#${esc(refNum)}</div>
             </div>
@@ -808,63 +801,33 @@ function buildShell() {
         ['release', 'bi-clock-history', 'Releases'],
         ['referral', 'bi-people', 'Referrals'],
         ['transfer', 'bi-arrow-left-right', 'Transfers'],
+        ['swap', 'bi-arrow-repeat', 'Swaps'],
+        ['rank', 'bi-trophy', 'Rank Rewards'],
         ['admin', 'bi-shield', 'Admin'],
         ['bonus', 'bi-gift', 'Bonus']
     ];
 
     container.innerHTML = `
-        <div class="row g-4">
-            <div class="col-12">
-                <div class="d-flex flex-wrap justify-content-between align-items-center gap-3">
-                    <h4 class="fw-bold"><i class="bi bi-receipt text-success me-2"></i>Transaction History</h4>
-                    <div class="d-flex flex-wrap align-items-center gap-3">
-                        <div class="real-time-badge">
-                            <span class="dot"></span> Real-time
-                        </div>
-                        <span class="text-muted small" id="txCount">0 transactions</span>
-                        <input type="text" class="search-box" id="searchInput" placeholder="Search transactions..." autocomplete="off" />
-                    </div>
-                </div>
-                <hr class="border-secondary">
-            </div>
-
-            <div class="col-12" id="summaryWrap"></div>
-
-            <div class="col-12">
-                <div class="filter-buttons" id="filterButtons">
-                    ${filters.map(([key, icon, text]) => `
-                        <button class="filter-btn ${key === currentFilter ? 'active' : ''}" data-filter="${key}">
-                            <i class="bi ${icon}"></i> ${text}
-                        </button>`).join('')}
-                </div>
-            </div>
-
-            <div class="col-12">
-                <div class="card-glass" id="txList">
-                    <div class="no-transactions"><i class="bi bi-hourglass-split"></i><p>Loading transactions...</p></div>
-                </div>
-                <div class="text-center mt-3" id="loadMoreWrap"></div>
-            </div>
-
-            <div class="col-12 text-center">
-                <button class="btn-print" id="printBtn" style="
-                    background: linear-gradient(135deg, #2ecc71, #27ae60);
-                    border: none;
-                    color: #fff;
-                    font-weight: 600;
-                    padding: 12px 28px;
-                    border-radius: 60px;
-                    transition: all 0.3s ease;
-                    font-size: 0.9rem;
-                    display: inline-flex;
-                    align-items: center;
-                    gap: 10px;
-                    cursor: pointer;
-                ">
-                    <i class="bi bi-printer"></i> Print / PDF
-                </button>
-            </div>
+        <div class="tx-toolbar">
+            <div class="tx-search"><i class="bi bi-search"></i><input type="text" class="form-control-custom" id="searchInput" placeholder="Search amount, type, name, hash..." autocomplete="off" /></div>
+            <span class="tx-count" id="txCount">0 transactions</span>
+            <button class="btn-outline-custom btn-sm" id="printBtn" type="button"><i class="bi bi-printer"></i> Print / PDF</button>
         </div>
+
+        <section class="section" id="summaryWrap"></section>
+
+        <section class="section">
+            <div class="filter-buttons" id="filterButtons">
+                ${filters.map(([key, icon, text]) => `
+                    <button class="filter-btn ${key === currentFilter ? 'active' : ''}" data-filter="${key}">
+                        <i class="bi ${icon}"></i> ${text}
+                    </button>`).join('')}
+            </div>
+            <div class="card-glass tx-list" id="txList">
+                <div class="no-transactions"><i class="bi bi-hourglass-split"></i><p>Loading transactions...</p></div>
+            </div>
+            <div class="center-row" id="loadMoreWrap"></div>
+        </section>
     `;
 
     // Events (delegation - ek hi baar attach hote hain)
@@ -917,12 +880,12 @@ function renderLoadMore() {
 
     if (hasMore) {
         wrap.innerHTML = `
-            <button class="filter-btn" id="loadMoreBtn" ${loadingMore ? 'disabled' : ''}>
+            <button class="btn-outline-custom" id="loadMoreBtn" ${loadingMore ? 'disabled' : ''}>
                 <i class="bi bi-arrow-down-circle"></i> ${loadingMore ? 'Loading...' : 'Load older transactions'}
             </button>`;
     } else {
         wrap.innerHTML = txMap.size > 0
-            ? `<p class="text-muted small mb-0">✅ All transactions loaded</p>`
+            ? `<p class="all-loaded"><i class="bi bi-check2-all"></i> All transactions loaded</p>`
             : '';
     }
 }
@@ -951,8 +914,8 @@ function renderTransactions() {
     if (filtered.length === 0) {
         const filterText = currentFilter === 'all' ? '' : currentFilter + ' ';
         const hint = hasMore
-            ? `<p class="text-muted small">Latest ${all.length} transactions me nahi mila. "Load older transactions" dabakar purane transactions me dekhein.</p>`
-            : `<p class="text-muted small">${all.length} total transactions available</p>`;
+            ? `<p class="hint">Not found in your latest ${all.length} transactions. Press "Load older transactions" to search older ones.</p>`
+            : `<p class="hint">${all.length} total transactions available</p>`;
         list.innerHTML = `
             <div class="no-transactions">
                 <i class="bi bi-inbox"></i>
@@ -982,11 +945,11 @@ onAuthStateChanged(auth, async (user) => {
         const username = String(profile.username || profile.referralCode || 'USER');
 
         setText('sidebarName', name);
-        setText('sidebarUserId', 'ID: ' + username.substring(0, 20) + (username.length > 20 ? '...' : ''));
+        setText('sidebarUserId', 'ID: ' + user.uid);
         setText('sidebarAvatar', String(name).charAt(0).toUpperCase());
 
         const badge = $('referralBadge');
-        if (badge) badge.textContent = profile.totalReferrals || profile.directReferrals || 0;
+        if (badge) badge.textContent = profile.level1 ?? profile.totalReferrals ?? 0;
 
         currentUid = user.uid;
         loadSummaryFromCache(user.uid);
@@ -998,11 +961,11 @@ onAuthStateChanged(auth, async (user) => {
         const content = $('transactionsContent');
         if (content) {
             content.innerHTML = `
-                <div class="text-center py-5">
-                    <i class="bi bi-exclamation-triangle text-danger fs-1 d-block mb-3"></i>
+                <div class="state-box">
+                    <i class="bi bi-exclamation-triangle" style="color:var(--rnd-red)"></i>
                     <h4>Error Loading Page</h4>
-                    <p class="text-muted">${esc(error.message || 'Please check your internet connection.')}</p>
-                    <button class="btn btn-primary-custom mt-3" id="reloadBtn">Refresh</button>
+                    <p>${esc(error.message || 'Please check your internet connection.')}</p>
+                    <button class="btn-primary-custom" id="reloadBtn"><i class="bi bi-arrow-clockwise"></i> Refresh</button>
                 </div>`;
             $('reloadBtn')?.addEventListener('click', () => location.reload());
         }
@@ -1013,7 +976,7 @@ onAuthStateChanged(auth, async (user) => {
 // ============================================================
 // 🔥 CLEANUP
 // ============================================================
-window.addEventListener('beforeunload', () => {
+window.addEventListener('pagehide', () => {
     if (unsubscribeListener) {
         unsubscribeListener();
         unsubscribeListener = null;
@@ -1021,3 +984,12 @@ window.addEventListener('beforeunload', () => {
 });
 
 console.log('✅ Transactions page loaded (OPTIMIZED - paginated, low bandwidth)');
+// Connection indicator in the top bar
+onValue(ref(db, '.info/connected'), (snap) => {
+    const el = $('liveIndicator');
+    if (!el) return;
+    const online = snap.val() === true;
+    el.classList.toggle('offline', !online);
+    const t = el.querySelector('.live-text');
+    if (t) t.textContent = online ? 'Live' : 'Offline';
+});
