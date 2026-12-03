@@ -1,172 +1,119 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#050a12">
-    <meta name="color-scheme" content="dark">
-    <title>Referrals - RND Staking</title>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#060a14">
+  <title>Referrals - RND Staking</title>
 
-    <!-- Faster font / CDN connection -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
-    <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2322c55e'/%3E%3Cpath d='M22 46V18h12c6 0 10 3.6 10 9 0 4-2.2 6.8-5.8 8L45 46h-7.4l-5.6-10H29v10zm7-16h4.6c2.4 0 3.9-1.2 3.9-3.2s-1.5-3.2-3.9-3.2H29z' fill='%23061a10'/%3E%3C/svg%3E">
 
-    <!-- Bootstrap & Icons -->
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0-alpha1/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
 
-    <!-- Google Fonts -->
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <!-- Shared app shell + page styles -->
+  <link rel="stylesheet" href="dashboard.css?v=20261203">
+  <link rel="stylesheet" href="referrals.css?v=20261203">
 
-    <!-- Main CSS (must load after Bootstrap) -->
-    <link rel="stylesheet" href="referrals.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "firebase/app": "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js",
+      "firebase/auth": "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js",
+      "firebase/database": "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js"
+    }
+  }
+  </script>
 </head>
-<body>
+<body class="app-body">
 
-<a class="skip-link" href="#referralContent">Skip to content</a>
+<div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
 
-<div class="toast-container" id="toastContainer" role="status" aria-live="polite"></div>
-
-<!-- ====== NAVBAR ====== -->
-<nav class="navbar navbar-custom" aria-label="Top navigation">
-    <div class="container-fluid px-3">
-        <a class="navbar-brand" href="dashboard.html">RND Staking</a>
-        <button class="sidebar-toggle" id="sidebarToggle" type="button"
-                aria-label="Open menu" aria-controls="sidebarPanel" aria-expanded="false">
-            <i class="bi bi-list" aria-hidden="true"></i>
-        </button>
-    </div>
-</nav>
-
-<!-- ====== SIDEBAR ====== -->
+<!-- ====== SIDEBAR (same on every page) ====== -->
 <div class="sidebar-overlay" id="sidebarOverlay"></div>
-<aside class="sidebar-panel" id="sidebarPanel" aria-label="Main menu" aria-hidden="true">
-    <div class="sidebar-header">
-        <h5><i class="bi bi-grid-1x2-fill" aria-hidden="true"></i> Menu</h5>
-        <button class="sidebar-close" id="sidebarClose" type="button" aria-label="Close menu">
-            <i class="bi bi-x-lg" aria-hidden="true"></i>
-        </button>
+<aside class="sidebar-panel" id="sidebarPanel" aria-label="Main menu">
+  <div class="sidebar-header">
+    <a class="brand" href="dashboard.html"><span class="brand-mark" aria-hidden="true">R</span><span>RND Staking</span></a>
+    <button class="sidebar-close" id="sidebarClose" type="button" aria-label="Close menu"><i class="bi bi-x-lg"></i></button>
+  </div>
+  <div class="user-profile-sidebar">
+    <div class="avatar" id="sidebarAvatar">U</div>
+    <div class="user-meta">
+      <div class="user-name" id="sidebarName">User</div>
+      <div class="user-id" id="sidebarUserId">ID: ---</div>
     </div>
-
-    <div class="user-profile-sidebar">
-        <div class="d-flex align-items-center gap-3">
-            <div class="avatar" id="sidebarAvatar" aria-hidden="true">U</div>
-            <div style="min-width:0;flex:1;">
-                <div class="user-name" id="sidebarName">User</div>
-                <div class="user-id" id="sidebarUserId">ID: ---</div>
-            </div>
-        </div>
-    </div>
-
-    <nav class="sidebar-nav" aria-label="Pages">
-        <a href="dashboard.html" class="nav-item">
-            <i class="bi bi-speedometer2" aria-hidden="true"></i>
-            <span>Dashboard</span>
-        </a>
-
-        <a href="deposit.html" class="nav-item">
-            <i class="bi bi-arrow-down-circle" aria-hidden="true"></i>
-            <span>Deposit</span>
-        </a>
-
-        <a href="withdrawal.html" class="nav-item">
-            <i class="bi bi-arrow-up-circle" aria-hidden="true"></i>
-            <span>Withdraw</span>
-        </a>
-
-        <a href="buy-package.html" class="nav-item">
-            <i class="bi bi-box-seam" aria-hidden="true"></i>
-            <span>Buy Package</span>
-        </a>
-
-        <a href="referrals.html" class="nav-item active" aria-current="page">
-            <i class="bi bi-people" aria-hidden="true"></i>
-            <span>Referrals</span>
-            <span class="badge" id="referralBadge">0</span>
-        </a>
-
-        <a href="swap.html" class="nav-item">
-            <i class="bi bi-arrow-left-right" aria-hidden="true"></i>
-            <span>Swap RND</span>
-        </a>
-
-        <a href="transfer.html" class="nav-item">
-            <i class="bi bi-send" aria-hidden="true"></i>
-            <span>Send Money</span>
-        </a>
-
-        <a href="rank-reward.html" class="nav-item">
-            <i class="bi bi-trophy" aria-hidden="true"></i>
-            <span>Rank Reward</span>
-        </a>
-
-        <a href="direct-offer.html" class="nav-item direct-offer-nav" id="directOfferNav">
-            <i class="bi bi-gift" aria-hidden="true"></i>
-            <span>Direct Offer</span>
-        </a>
-
-        <a href="transactions.html" class="nav-item">
-            <i class="bi bi-receipt" aria-hidden="true"></i>
-            <span>Transactions</span>
-        </a>
-
-        <a href="invoice.html" class="nav-item">
-            <i class="bi bi-file-text" aria-hidden="true"></i>
-            <span>Invoice</span>
-        </a>
-
-        <a href="profile.html" class="nav-item">
-            <i class="bi bi-person" aria-hidden="true"></i>
-            <span>Profile</span>
-        </a>
-
-        <a href="support.html" target="_blank" rel="noopener" class="nav-item">
-            <i class="bi bi-headset" aria-hidden="true"></i>
-            <span>Support Center</span>
-        </a>
-    </nav>
-
-    <div class="sidebar-footer">
-        <a href="#" class="nav-item" id="logoutBtnSidebar">
-            <i class="bi bi-box-arrow-right" aria-hidden="true"></i>
-            <span>Logout</span>
-        </a>
-    </div>
+  </div>
+  <nav class="sidebar-nav">
+    <div class="nav-section">Overview</div>
+    <a href="dashboard.html" class="nav-item"><i class="bi bi-grid-1x2"></i><span>Dashboard</span></a>
+    <a href="transactions.html" class="nav-item"><i class="bi bi-receipt"></i><span>Transactions</span></a>
+    <div class="nav-section">Wallet</div>
+    <a href="deposit.html" class="nav-item"><i class="bi bi-arrow-down-circle"></i><span>Deposit</span></a>
+    <a href="withdrawal.html" class="nav-item"><i class="bi bi-arrow-up-circle"></i><span>Withdraw</span></a>
+    <a href="swap.html" class="nav-item"><i class="bi bi-arrow-repeat"></i><span>Swap RND</span></a>
+    <a href="transfer.html" class="nav-item"><i class="bi bi-send"></i><span>Send Money</span></a>
+    <div class="nav-section">Staking</div>
+    <a href="buy-package.html" class="nav-item"><i class="bi bi-box-seam"></i><span>Buy Package</span></a>
+    <a href="invoice.html" class="nav-item"><i class="bi bi-file-earmark-text"></i><span>Invoice</span></a>
+    <div class="nav-section">Network</div>
+    <a href="referrals.html" class="nav-item active" aria-current="page"><i class="bi bi-people"></i><span>Referrals</span><span class="badge" id="referralBadge">0</span></a>
+    <a href="rank-reward.html" class="nav-item"><i class="bi bi-trophy"></i><span>Rank Reward</span></a>
+    <a href="direct-offer.html" class="nav-item direct-offer-nav"><i class="bi bi-gift"></i><span>Direct Offer</span></a>
+    <div class="nav-section">Account</div>
+    <a href="profile.html" class="nav-item"><i class="bi bi-person"></i><span>Profile</span></a>
+    <a href="support.html" class="nav-item" target="_blank" rel="noopener"><i class="bi bi-headset"></i><span>Support Center</span></a>
+  </nav>
+  <div class="sidebar-footer">
+    <a href="#" class="nav-item nav-logout" id="logoutBtnSidebar"><i class="bi bi-box-arrow-right"></i><span>Logout</span></a>
+  </div>
 </aside>
 
-<!-- ====== CONTENT (referrals.js renders into #referralContent) ====== -->
-<main class="dashboard-container" id="referralContent" aria-live="polite">
-    <div class="loading-spinner">
-        <div class="spinner-ring" role="progressbar" aria-label="Loading"></div>
-        <p>Loading referral data...</p>
+
+<div class="app-main">
+  <header class="topbar">
+    <button class="sidebar-toggle" id="sidebarToggle" type="button" aria-label="Open menu" aria-controls="sidebarPanel" aria-expanded="false"><i class="bi bi-list"></i></button>
+    <div class="topbar-title">
+      <h1>Referral Program</h1>
+      <span class="topbar-sub">Earn 8% • 4% • 2% • 1% • 1% from 5 levels</span>
     </div>
-</main>
-
-<noscript>
-    <div class="dashboard-container">
-        <div class="card-glass text-center">
-            <h4>JavaScript is required</h4>
-            <p class="text-muted mb-0">Please enable JavaScript to view your referrals.</p>
-        </div>
+    <div class="topbar-actions">
+      <span class="live-indicator" id="liveIndicator"><span class="pulse"></span><span class="live-text">Live</span></span>
     </div>
-</noscript>
+  </header>
 
-<!-- ====== SCRIPTS ====== -->
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0-alpha1/dist/js/bootstrap.bundle.min.js"></script>
+  <!-- JS renders the page into this element (id kept) -->
+  <main class="dashboard-container" id="referralContent">
+    <div class="skeleton-wrap" aria-busy="true">
+      <div class="sk-grid sk-grid-3"><div class="sk sk-card sm"></div><div class="sk sk-card sm"></div><div class="sk sk-card sm"></div></div>
+      <div class="sk-grid sk-grid-3"><div class="sk sk-card"></div><div class="sk sk-card"></div><div class="sk sk-card"></div></div>
+      <p class="sk-text">Loading referrals...</p>
+    </div>
+  </main>
 
-<script type="importmap">
-{
-    "imports": {
-        "firebase/app": "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js",
-        "firebase/auth": "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js",
-        "firebase/database": "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js"
-    }
-}
+  <footer class="app-footer">
+    <span>&copy; <span class="js-year">2026</span> Ran Digital (RND) • staking.randigital.in</span>
+    <a href="support.html" target="_blank" rel="noopener">Support</a>
+  </footer>
+</div>
+
+<!-- ====== MOBILE BOTTOM NAV ====== -->
+<nav class="bottom-nav" aria-label="Quick navigation">
+  <a href="dashboard.html"><i class="bi bi-grid-1x2"></i><span>Home</span></a>
+  <a href="deposit.html"><i class="bi bi-arrow-down-circle"></i><span>Deposit</span></a>
+  <a href="buy-package.html" class="bn-main"><i class="bi bi-box-seam"></i><span>Buy</span></a>
+  <a href="swap.html"><i class="bi bi-arrow-repeat"></i><span>Swap</span></a>
+  <button type="button" id="bottomMenuBtn" aria-label="Open menu"><i class="bi bi-list"></i><span>Menu</span></button>
+</nav>
+
+
+<script>
+  document.querySelectorAll('.js-year').forEach(function (el) { el.textContent = String(new Date().getFullYear()); });
 </script>
-
-<script type="module" src="referrals.js"></script>
-
+<script type="module" src="referrals.js?v=20261203"></script>
 </body>
 </html>
