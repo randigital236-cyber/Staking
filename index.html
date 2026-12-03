@@ -2,464 +2,914 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=yes">
-  
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+
   <!-- ====== SEO ====== -->
   <title>RND Staking — Earn Up to 100% Bonus • Daily Automatic Release</title>
   <meta name="description" content="Stake RND tokens and earn up to 100% bonus with daily automatic release. Multi-level referral commission 8%+4%+2%+1%+1%. Limited supply of 20,000 RND tokens.">
   <meta name="keywords" content="RND staking, crypto staking, daily release, referral commission, RND token, blockchain staking">
   <meta name="robots" content="index, follow">
   <link rel="canonical" href="https://staking.randigital.in/">
-  
+
   <!-- ====== Open Graph / Social Media ====== -->
   <meta property="og:title" content="RND Staking — Earn Up to 100% Bonus">
   <meta property="og:description" content="Stake RND tokens with daily automatic release. Multi-level referral: 8%+4%+2%+1%+1%. Limited supply of 20,000 RND.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://staking.randigital.in/">
   <meta property="og:image" content="https://staking.randigital.in/og-image.jpg">
-  
+
   <!-- ====== Theme Color ====== -->
-  <meta name="theme-color" content="#0b1120">
+  <meta name="theme-color" content="#060a14">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  
-  <!-- ====== Favicon ====== -->
-  <link rel="icon" type="image/png" sizes="32x32" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⛓️</text></svg>">
-  <link rel="apple-touch-icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⛓️</text></svg>">
-  
-  <!-- ====== Bootstrap & Fonts ====== -->
-  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0-alpha1/dist/css/bootstrap.min.css" rel="stylesheet">
+
+  <!-- ====== Favicon (inline SVG, no extra file needed) ====== -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%2334d399'/%3E%3Cstop offset='1' stop-color='%2316a34a'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M22 46V18h12c6 0 10 3.6 10 9 0 4-2.2 6.8-5.8 8L45 46h-7.4l-5.6-10H29v10zm7-16h4.6c2.4 0 3.9-1.2 3.9-3.2s-1.5-3.2-3.9-3.2H29z' fill='%23061a10'/%3E%3C/svg%3E">
+  <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2322c55e'/%3E%3Cpath d='M22 46V18h12c6 0 10 3.6 10 9 0 4-2.2 6.8-5.8 8L45 46h-7.4l-5.6-10H29v10zm7-16h4.6c2.4 0 3.9-1.2 3.9-3.2s-1.5-3.2-3.9-3.2H29z' fill='%23061a10'/%3E%3C/svg%3E">
+
+  <!-- ====== Icons & Fonts (same icon set used across the platform) ====== -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
-  
+
   <style>
-    * { font-family: 'Inter', sans-serif; margin: 0; padding: 0; box-sizing: border-box; }
-    body { background: #0b1120; color: #f0f4ff; }
-    
-    .navbar-custom { background: rgba(15,26,46,0.95); backdrop-filter: blur(20px); border-bottom: 1px solid rgba(46,204,113,0.15); padding: 12px 0; }
-    .navbar-custom .navbar-brand { font-weight: 800; font-size: 1.2rem; color: #fff !important; }
-    .navbar-custom .navbar-brand i { color: #2ecc71; }
-    
-    .btn-primary-custom { background: linear-gradient(135deg, #2ecc71, #27ae60); border: none; color: #fff; font-weight: 600; padding: 12px 30px; border-radius: 12px; transition: all 0.3s ease; }
-    .btn-primary-custom:hover { transform: translateY(-2px); box-shadow: 0 10px 30px rgba(46,204,113,0.3); color: #fff; }
-    .btn-outline-light-custom { border: 1px solid rgba(255,255,255,0.15); color: #a0b8d0; padding: 12px 24px; border-radius: 12px; transition: all 0.3s ease; background: transparent; }
-    .btn-outline-light-custom:hover { background: rgba(255,255,255,0.05); color: #fff; }
-    
-    .hero { background: linear-gradient(135deg, #0b1120 0%, #1a2a4a 100%); min-height: 90vh; display: flex; align-items: center; padding: 60px 0; }
-    .card-dark { background: rgba(19,34,55,0.6); border: 1px solid rgba(46,204,113,0.1); border-radius: 24px; padding: 2rem; backdrop-filter: blur(10px); }
-    .text-green { color: #2ecc71; }
-    .domain-badge { background: rgba(46,204,113,0.12); border: 1px solid rgba(46,204,113,0.15); border-radius: 30px; padding: 4px 14px; font-size: 0.65rem; color: #2ecc71; }
-    
-    .feature-card { background: rgba(19,34,55,0.4); border: 1px solid rgba(46,204,113,0.08); border-radius: 16px; padding: 1.5rem; transition: all 0.3s ease; text-align: center; }
-    .feature-card:hover { border-color: rgba(46,204,113,0.2); transform: translateY(-5px); }
-    .feature-card .icon { width: 60px; height: 60px; background: rgba(46,204,113,0.1); border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 1.8rem; color: #2ecc71; margin: 0 auto 15px; }
-    .feature-card h5 { color: #fff; font-weight: 600; }
-    .feature-card p { color: #8899bb; font-size: 0.9rem; }
-    
-    .badge-referral { background: rgba(167,139,250,0.15); color: #a78bfa; border: 1px solid rgba(167,139,250,0.2); padding: 2px 10px; border-radius: 20px; font-size: 0.7rem; }
-    
-    footer { background: rgba(8,14,26,0.8); border-top: 1px solid rgba(46,204,113,0.08); padding: 30px 0; }
-    
-    .commission-levels { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
-    .commission-levels .level { background: rgba(46,204,113,0.08); border: 1px solid rgba(46,204,113,0.1); border-radius: 8px; padding: 4px 12px; font-size: 0.75rem; color: #a0b8d0; }
-    .commission-levels .level span { color: #2ecc71; font-weight: 600; }
-    
-    /* 🔥 NEW: Withdrawal Info Cards */
-    .withdrawal-info { background: rgba(8,14,26,0.3); border-radius: 12px; padding: 12px 16px; border: 1px solid rgba(46,204,113,0.06); }
-    .withdrawal-info .min-amount { font-weight: 700; font-size: 1.1rem; }
-    
-    /* 🔥 NEW: Supply Badge */
-    .supply-badge { background: rgba(251,191,36,0.12); border: 1px solid rgba(251,191,36,0.15); border-radius: 30px; padding: 4px 14px; font-size: 0.7rem; color: #fbbf24; display: inline-flex; align-items: center; gap: 6px; }
-    
-    /* ====== RESPONSIVE ====== */
-    @media (max-width: 768px) {
-      .hero { min-height: auto; padding: 40px 0; }
-      .hero h1 { font-size: 2rem; }
-      
-      /* 🔥 FIX: Commission boxes on mobile */
-      .commission-levels .level {
-        font-size: 0.7rem;
-        padding: 4px 10px;
-      }
-      
-      /* 🔥 FIX: Withdrawal info on mobile */
-      .withdrawal-info {
-        padding: 10px 12px;
-      }
-      .withdrawal-info .min-amount {
-        font-size: 0.95rem;
-      }
-      
-      /* 🔥 FIX: Supply badge on mobile */
-      .supply-badge {
-        font-size: 0.6rem;
-        padding: 3px 10px;
-      }
+    /* =========================================================
+       RND DESIGN SYSTEM — TOKENS (v1)
+       These same variable names will be reused on every page
+       (login, dashboard, wallets, admin) so the platform stays
+       consistent. Change a colour here = change it everywhere
+       once the shared stylesheet is introduced.
+       ========================================================= */
+    :root {
+      --rnd-bg:          #060a14;
+      --rnd-bg-2:        #0a1222;
+      --rnd-surface:     #0e1829;
+      --rnd-surface-2:   #132036;
+      --rnd-border:      rgba(148, 163, 184, 0.12);
+      --rnd-border-2:    rgba(148, 163, 184, 0.22);
+
+      --rnd-green:       #22c55e;
+      --rnd-green-2:     #16a34a;
+      --rnd-mint:        #34d399;
+      --rnd-green-soft:  rgba(34, 197, 94, 0.12);
+      --rnd-gold:        #fbbf24;
+      --rnd-blue:        #60a5fa;
+      --rnd-violet:      #a78bfa;
+      --rnd-pink:        #f472b6;
+
+      --rnd-text:        #e8eefc;
+      --rnd-muted:       #94a3b8;
+      --rnd-dim:         #64748b;
+
+      --rnd-radius-sm:   10px;
+      --rnd-radius:      16px;
+      --rnd-radius-lg:   24px;
+      --rnd-shadow:      0 20px 50px -20px rgba(0, 0, 0, 0.6);
+      --rnd-glow:        0 12px 32px -10px rgba(34, 197, 94, 0.45);
+
+      --rnd-font:        'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      --rnd-font-display:'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
+
+      --rnd-container:   1180px;
+      --rnd-header-h:    68px;
     }
-    
-    @media (max-width: 480px) {
-      .commission-levels .level {
-        font-size: 0.65rem;
-        padding: 3px 8px;
-      }
-      .commission-levels {
-        gap: 5px;
-      }
+
+    /* ====== RESET ====== */
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; scroll-padding-top: calc(var(--rnd-header-h) + 12px); -webkit-text-size-adjust: 100%; }
+    body {
+      margin: 0;
+      font-family: var(--rnd-font);
+      font-size: 16px;
+      line-height: 1.6;
+      color: var(--rnd-text);
+      background: var(--rnd-bg);
+      overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+    img, svg { display: block; max-width: 100%; }
+    a { color: inherit; text-decoration: none; }
+    h1, h2, h3, h4 { font-family: var(--rnd-font-display); line-height: 1.15; margin: 0; letter-spacing: -0.02em; }
+    p { margin: 0; }
+    ul { margin: 0; padding: 0; list-style: none; }
+    :focus-visible { outline: 2px solid var(--rnd-mint); outline-offset: 3px; border-radius: 6px; }
+
+    .container { width: 100%; max-width: var(--rnd-container); margin: 0 auto; padding: 0 20px; }
+    .text-green { color: var(--rnd-green); }
+    .text-muted { color: var(--rnd-muted); }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); border: 0; }
+
+    /* ====== BUTTONS (shared) ====== */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      min-height: 46px; padding: 0 22px;
+      font: 600 0.95rem/1 var(--rnd-font);
+      border-radius: 12px; border: 1px solid transparent;
+      cursor: pointer; white-space: nowrap;
+      transition: transform .2s ease, box-shadow .2s ease, background .2s ease, border-color .2s ease, color .2s ease;
+    }
+    .btn-primary { background: linear-gradient(135deg, var(--rnd-mint), var(--rnd-green-2)); color: #04140b; }
+    .btn-primary:hover { transform: translateY(-2px); box-shadow: var(--rnd-glow); }
+    .btn-ghost { background: rgba(255,255,255,0.03); border-color: var(--rnd-border-2); color: var(--rnd-text); }
+    .btn-ghost:hover { background: rgba(255,255,255,0.07); border-color: rgba(148,163,184,0.35); }
+    .btn-lg { min-height: 54px; padding: 0 28px; font-size: 1rem; border-radius: 14px; }
+    .btn-block { width: 100%; }
+
+    /* ====== BADGES ====== */
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 12px; border-radius: 999px;
+      font-size: 0.75rem; font-weight: 600; letter-spacing: 0.01em;
+      border: 1px solid;
+    }
+    .pill-gold  { color: var(--rnd-gold);  background: rgba(251,191,36,0.10); border-color: rgba(251,191,36,0.22); }
+    .pill-green { color: var(--rnd-mint);  background: var(--rnd-green-soft); border-color: rgba(52,211,153,0.22); }
+
+    /* ====== HEADER ====== */
+    .site-header {
+      position: sticky; top: 0; z-index: 50;
+      height: var(--rnd-header-h);
+      background: rgba(6, 10, 20, 0.78);
+      backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+      border-bottom: 1px solid var(--rnd-border);
+    }
+    .site-header .container { height: 100%; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .brand { display: inline-flex; align-items: center; gap: 10px; font-family: var(--rnd-font-display); font-weight: 800; font-size: 1.15rem; color: #fff; }
+    .brand-mark {
+      width: 36px; height: 36px; border-radius: 10px; flex-shrink: 0;
+      display: grid; place-items: center;
+      background: linear-gradient(135deg, var(--rnd-mint), var(--rnd-green-2));
+      color: #061a10; font-weight: 800; font-size: 1.05rem;
+      box-shadow: 0 6px 18px -6px rgba(34,197,94,0.6);
+    }
+    .brand-domain { font-family: var(--rnd-font); font-size: 0.7rem; font-weight: 500; color: var(--rnd-dim); display: block; line-height: 1; margin-top: 3px; }
+
+    .nav-links { display: flex; align-items: center; gap: 4px; }
+    .nav-links a { padding: 8px 12px; border-radius: 8px; font-size: 0.92rem; font-weight: 500; color: var(--rnd-muted); transition: color .2s, background .2s; }
+    .nav-links a:hover { color: #fff; background: rgba(255,255,255,0.04); }
+    .nav-actions { display: flex; align-items: center; gap: 10px; }
+    .nav-actions .btn { min-height: 40px; padding: 0 18px; font-size: 0.9rem; }
+
+    .menu-toggle {
+      display: none; width: 44px; height: 44px; border-radius: 10px;
+      background: rgba(255,255,255,0.04); border: 1px solid var(--rnd-border-2);
+      color: #fff; font-size: 1.4rem; cursor: pointer; align-items: center; justify-content: center;
+    }
+
+    /* Mobile drawer */
+    .mobile-menu {
+      position: fixed; inset: var(--rnd-header-h) 0 auto 0; z-index: 49;
+      background: rgba(8, 13, 25, 0.98);
+      border-bottom: 1px solid var(--rnd-border);
+      padding: 12px 20px 20px;
+      transform: translateY(-8px); opacity: 0; visibility: hidden;
+      transition: opacity .2s ease, transform .2s ease, visibility .2s;
+    }
+    .mobile-menu.open { transform: none; opacity: 1; visibility: visible; }
+    .mobile-menu a.m-link { display: flex; align-items: center; gap: 12px; padding: 14px 6px; color: var(--rnd-text); font-weight: 500; border-bottom: 1px solid var(--rnd-border); }
+    .mobile-menu a.m-link i { color: var(--rnd-mint); }
+    .mobile-menu .m-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 16px; }
+
+    /* ====== HERO ====== */
+    .hero { position: relative; padding: 72px 0 80px; overflow: hidden; isolation: isolate; }
+    .hero::before {
+      content: ""; position: absolute; z-index: -1; inset: -20% -10% auto auto;
+      width: 720px; height: 720px; border-radius: 50%;
+      background: radial-gradient(circle, rgba(34,197,94,0.20), transparent 62%);
+      filter: blur(10px);
+    }
+    .hero::after {
+      content: ""; position: absolute; z-index: -2; inset: 0;
+      background:
+        radial-gradient(ellipse 60% 50% at 10% 10%, rgba(37,99,235,0.14), transparent 70%),
+        linear-gradient(180deg, var(--rnd-bg) 0%, var(--rnd-bg-2) 100%);
+    }
+    .hero-grid { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 56px; align-items: center; }
+    .hero h1 { font-size: clamp(2.2rem, 5vw, 3.6rem); font-weight: 800; margin: 18px 0 18px; }
+    .hero h1 .grad {
+      background: linear-gradient(90deg, var(--rnd-mint), var(--rnd-green) 50%, #a3e635);
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    .hero-lead { font-size: 1.1rem; color: var(--rnd-muted); max-width: 560px; }
+    .hero-cta { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 30px; }
+    .hero-checks { display: flex; flex-wrap: wrap; gap: 10px 22px; margin-top: 28px; font-size: 0.92rem; color: var(--rnd-text); }
+    .hero-checks i { color: var(--rnd-green); margin-right: 6px; }
+
+    .commission-mini { margin-top: 26px; }
+    .commission-mini .label { font-size: 0.8rem; color: var(--rnd-dim); text-transform: uppercase; letter-spacing: 0.08em; font-weight: 600; }
+    .levels-inline { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    .levels-inline span {
+      padding: 6px 12px; border-radius: 10px; font-size: 0.82rem; color: var(--rnd-muted);
+      background: var(--rnd-surface); border: 1px solid var(--rnd-border);
+    }
+    .levels-inline b { color: var(--rnd-mint); font-weight: 700; margin-left: 4px; }
+
+    /* Hero panel */
+    .panel {
+      background: linear-gradient(180deg, rgba(19,32,54,0.85), rgba(14,24,41,0.85));
+      border: 1px solid var(--rnd-border-2);
+      border-radius: var(--rnd-radius-lg);
+      padding: 26px;
+      box-shadow: var(--rnd-shadow);
+      backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    }
+    .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+    .panel-head h3 { font-size: 1.1rem; display: flex; align-items: center; gap: 8px; }
+    .panel-head h3 i { color: var(--rnd-green); }
+
+    .plan-row {
+      display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 14px;
+      padding: 14px; border-radius: 14px;
+      background: rgba(6,10,20,0.5); border: 1px solid var(--rnd-border);
+    }
+    .plan-row + .plan-row { margin-top: 10px; }
+    .plan-row .dur {
+      width: 52px; height: 52px; border-radius: 12px; display: grid; place-items: center; text-align: center;
+      background: var(--rnd-green-soft); color: var(--rnd-mint); font-weight: 800; line-height: 1.05; font-size: 1.05rem;
+    }
+    .plan-row .dur small { display: block; font-size: 0.6rem; font-weight: 600; letter-spacing: 0.05em; }
+    .plan-row.gold .dur { background: rgba(251,191,36,0.12); color: var(--rnd-gold); }
+    .plan-row .meta strong { display: block; font-size: 0.98rem; }
+    .plan-row .meta span { font-size: 0.8rem; color: var(--rnd-dim); }
+    .bar { height: 6px; border-radius: 99px; background: rgba(148,163,184,0.12); margin-top: 8px; overflow: hidden; }
+    .bar > i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--rnd-green-2), var(--rnd-mint)); }
+    .plan-row.gold .bar > i { background: linear-gradient(90deg, #d97706, var(--rnd-gold)); }
+    .plan-row .bonus { font-family: var(--rnd-font-display); font-weight: 800; font-size: 1.2rem; color: var(--rnd-mint); text-align: right; }
+    .plan-row.gold .bonus { color: var(--rnd-gold); }
+    .plan-row .bonus small { display: block; font-family: var(--rnd-font); font-weight: 500; font-size: 0.7rem; color: var(--rnd-dim); }
+
+    .mini-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 16px 0; }
+    .mini {
+      padding: 12px 14px; border-radius: 12px; background: rgba(6,10,20,0.5); border: 1px solid var(--rnd-border);
+    }
+    .mini .k { font-size: 0.72rem; color: var(--rnd-dim); }
+    .mini .v { font-weight: 700; font-size: 1.02rem; margin-top: 2px; }
+
+    /* ====== STATS STRIP ====== */
+    .stats { border-top: 1px solid var(--rnd-border); border-bottom: 1px solid var(--rnd-border); background: rgba(10,18,34,0.6); }
+    .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); }
+    .stat { padding: 26px 20px; text-align: center; }
+    .stat + .stat { border-left: 1px solid var(--rnd-border); }
+    .stat .num { font-family: var(--rnd-font-display); font-weight: 800; font-size: 1.7rem; color: #fff; }
+    .stat .lbl { font-size: 0.82rem; color: var(--rnd-muted); margin-top: 2px; }
+
+    /* ====== SECTIONS ====== */
+    section.block { padding: 96px 0; }
+    section.block.alt { background: linear-gradient(180deg, transparent, rgba(10,18,34,0.7) 20%, rgba(10,18,34,0.7) 80%, transparent); }
+    .section-head { text-align: center; max-width: 660px; margin: 0 auto 52px; }
+    .eyebrow { display: inline-block; font-size: 0.78rem; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--rnd-mint); margin-bottom: 12px; }
+    .section-head h2 { font-size: clamp(1.8rem, 3.6vw, 2.5rem); font-weight: 800; }
+    .section-head p { color: var(--rnd-muted); margin-top: 14px; font-size: 1.02rem; }
+
+    /* Cards */
+    .card {
+      background: var(--rnd-surface); border: 1px solid var(--rnd-border);
+      border-radius: var(--rnd-radius); padding: 24px;
+      transition: border-color .25s ease, transform .25s ease, background .25s ease;
+    }
+    .card:hover { border-color: rgba(52,211,153,0.28); transform: translateY(-3px); }
+    .icon-box {
+      width: 46px; height: 46px; border-radius: 12px; display: grid; place-items: center;
+      background: var(--rnd-green-soft); color: var(--rnd-mint); font-size: 1.3rem; margin-bottom: 16px;
+    }
+    .card h3 { font-size: 1.08rem; font-weight: 700; margin-bottom: 8px; }
+    .card p { font-size: 0.92rem; color: var(--rnd-muted); }
+
+    .features-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; }
+
+    /* Steps */
+    .steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; counter-reset: step; }
+    .step { position: relative; padding-top: 58px; }
+    .step::before {
+      counter-increment: step; content: "0" counter(step);
+      position: absolute; top: 22px; left: 24px;
+      font-family: var(--rnd-font-display); font-weight: 800; font-size: 0.85rem; color: var(--rnd-mint);
+      padding: 3px 10px; border-radius: 99px; background: var(--rnd-green-soft);
+    }
+
+    /* Plans */
+    .plans-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; align-items: stretch; }
+    .plan {
+      position: relative; display: flex; flex-direction: column;
+      background: var(--rnd-surface); border: 1px solid var(--rnd-border);
+      border-radius: var(--rnd-radius-lg); padding: 30px 26px;
+    }
+    .plan.featured {
+      background: linear-gradient(180deg, rgba(251,191,36,0.07), var(--rnd-surface) 45%);
+      border-color: rgba(251,191,36,0.35);
+    }
+    .plan-tag { position: absolute; top: -13px; left: 50%; transform: translateX(-50%); }
+    .plan-name { font-size: 0.85rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: var(--rnd-mint); }
+    .plan.featured .plan-name { color: var(--rnd-gold); }
+    .plan-bonus { font-family: var(--rnd-font-display); font-weight: 800; font-size: 3rem; line-height: 1; margin: 16px 0 4px; }
+    .plan-bonus small { font-size: 1rem; font-weight: 600; color: var(--rnd-muted); margin-left: 4px; }
+    .plan-min { color: var(--rnd-muted); font-size: 0.92rem; }
+    .plan-min b { color: #fff; }
+    .plan ul { margin: 22px 0 26px; display: grid; gap: 12px; font-size: 0.92rem; color: var(--rnd-text); }
+    .plan li { display: flex; gap: 10px; align-items: flex-start; }
+    .plan li i { color: var(--rnd-green); margin-top: 2px; }
+    .plan.featured li i { color: var(--rnd-gold); }
+    .plan .btn { margin-top: auto; }
+
+    /* Referral */
+    .ref-wrap { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: stretch; }
+    .level-list { display: grid; gap: 12px; }
+    .level {
+      display: grid; grid-template-columns: 74px 1fr 58px; align-items: center; gap: 14px;
+      padding: 14px 18px; border-radius: 14px; background: var(--rnd-surface); border: 1px solid var(--rnd-border);
+    }
+    .level .lv { font-size: 0.82rem; font-weight: 600; color: var(--rnd-muted); }
+    .level .pct { font-family: var(--rnd-font-display); font-weight: 800; font-size: 1.2rem; text-align: right; }
+    .level .bar { margin-top: 0; height: 8px; }
+    .lv-1 .pct { color: var(--rnd-green); }  .lv-1 .bar > i { width: 100%; }
+    .lv-2 .pct { color: var(--rnd-mint); }   .lv-2 .bar > i { width: 50%;  background: var(--rnd-mint); }
+    .lv-3 .pct { color: var(--rnd-blue); }   .lv-3 .bar > i { width: 25%;  background: var(--rnd-blue); }
+    .lv-4 .pct { color: var(--rnd-violet); } .lv-4 .bar > i { width: 12.5%; background: var(--rnd-violet); }
+    .lv-5 .pct { color: var(--rnd-pink); }   .lv-5 .bar > i { width: 12.5%; background: var(--rnd-pink); }
+
+    .example { display: flex; flex-direction: column; }
+    .example h3 { font-size: 1.15rem; margin-bottom: 6px; }
+    .example table { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 0.92rem; }
+    .example th, .example td { padding: 11px 4px; border-bottom: 1px solid var(--rnd-border); text-align: left; }
+    .example th { font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--rnd-dim); font-weight: 600; }
+    .example td:last-child, .example th:last-child { text-align: right; }
+    .example td:last-child { font-weight: 700; color: var(--rnd-mint); font-variant-numeric: tabular-nums; }
+    .example tfoot td { border-bottom: 0; padding-top: 14px; font-weight: 700; color: #fff; }
+    .note { display: flex; gap: 8px; font-size: 0.82rem; color: var(--rnd-dim); margin-top: 16px; }
+    .note i { color: var(--rnd-mint); }
+
+    /* Withdrawal info */
+    .wd-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+    .wd .k { font-size: 0.82rem; color: var(--rnd-muted); }
+    .wd .v { font-family: var(--rnd-font-display); font-size: 1.6rem; font-weight: 800; margin: 6px 0 4px; }
+    .wd .s { font-size: 0.8rem; color: var(--rnd-dim); }
+
+    /* FAQ */
+    .faq { max-width: 820px; margin: 0 auto; display: grid; gap: 12px; }
+    .faq details { background: var(--rnd-surface); border: 1px solid var(--rnd-border); border-radius: 14px; padding: 0 22px; transition: border-color .2s; }
+    .faq details[open] { border-color: rgba(52,211,153,0.28); }
+    .faq summary {
+      list-style: none; cursor: pointer; padding: 18px 0; font-weight: 600; font-size: 1rem;
+      display: flex; justify-content: space-between; align-items: center; gap: 16px;
+    }
+    .faq summary::-webkit-details-marker { display: none; }
+    .faq summary i { color: var(--rnd-mint); transition: transform .2s; flex-shrink: 0; }
+    .faq details[open] summary i { transform: rotate(45deg); }
+    .faq details p { color: var(--rnd-muted); font-size: 0.95rem; padding-bottom: 18px; }
+
+    /* CTA band */
+    .cta-band {
+      position: relative; overflow: hidden; text-align: center;
+      border-radius: var(--rnd-radius-lg); padding: 56px 28px;
+      background: radial-gradient(ellipse at top, rgba(34,197,94,0.22), transparent 60%), var(--rnd-surface-2);
+      border: 1px solid rgba(52,211,153,0.25);
+    }
+    .cta-band h2 { font-size: clamp(1.7rem, 3.4vw, 2.3rem); font-weight: 800; }
+    .cta-band p { color: var(--rnd-muted); margin: 12px auto 26px; max-width: 520px; }
+    .cta-band .hero-cta { justify-content: center; margin-top: 0; }
+
+    /* ====== FOOTER ====== */
+    footer { border-top: 1px solid var(--rnd-border); padding: 48px 0 32px; background: #04070f; margin-top: 96px; }
+    .footer-grid { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 32px; }
+    .footer-grid h4 { font-family: var(--rnd-font); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--rnd-dim); margin-bottom: 14px; }
+    .footer-grid ul { display: grid; gap: 10px; font-size: 0.92rem; }
+    .footer-grid ul a { color: var(--rnd-muted); transition: color .2s; }
+    .footer-grid ul a:hover { color: var(--rnd-mint); }
+    .footer-badges { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+    .footer-bottom { margin-top: 36px; padding-top: 22px; border-top: 1px solid var(--rnd-border); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; font-size: 0.8rem; color: var(--rnd-dim); }
+
+    /* ====== REVEAL ANIMATION (lightweight) ====== */
+    .reveal { opacity: 0; transform: translateY(16px); transition: opacity .6s ease, transform .6s ease; }
+    .reveal.in { opacity: 1; transform: none; }
+    .no-js .reveal { opacity: 1; transform: none; }
+
+    /* ====== RESPONSIVE ====== */
+    @media (max-width: 1080px) {
+      .features-grid { grid-template-columns: repeat(2, 1fr); }
+      .steps { grid-template-columns: repeat(2, 1fr); }
+    }
+    @media (max-width: 960px) {
+      .nav-links, .nav-actions { display: none; }
+      .menu-toggle { display: inline-flex; }
+      .hero { padding: 48px 0 64px; }
+      .hero-grid { grid-template-columns: 1fr; gap: 40px; }
+      .plans-grid { grid-template-columns: 1fr; max-width: 480px; margin: 0 auto; }
+      .plan.featured { margin-top: 10px; }
+      .ref-wrap { grid-template-columns: 1fr; }
+      .wd-grid { grid-template-columns: 1fr 1fr; }
+      .wd-grid .card:last-child { grid-column: 1 / -1; }
+      .stats-grid { grid-template-columns: repeat(2, 1fr); }
+      .stat:nth-child(3) { border-left: 0; }
+      .stat:nth-child(n+3) { border-top: 1px solid var(--rnd-border); }
+      .footer-grid { grid-template-columns: 1fr 1fr; }
+      .footer-grid > div:first-child { grid-column: 1 / -1; }
+      section.block { padding: 72px 0; }
+    }
+    @media (max-width: 560px) {
+      .container { padding: 0 16px; }
+      .brand-domain { display: none; }
+      .hero-cta .btn { flex: 1 1 100%; }
+      .features-grid, .steps, .wd-grid { grid-template-columns: 1fr; }
+      .wd-grid .card:last-child { grid-column: auto; }
+      .panel { padding: 18px; }
+      .plan-row { grid-template-columns: auto 1fr; }
+      .plan-row .bonus { grid-column: 1 / -1; text-align: left; display: flex; align-items: baseline; gap: 8px; }
+      .stat { padding: 20px 10px; }
+      .stat .num { font-size: 1.35rem; }
+      .level { grid-template-columns: 60px 1fr 48px; padding: 12px 14px; gap: 10px; }
+      .card { padding: 20px; }
+      .cta-band { padding: 40px 20px; }
+      footer { margin-top: 72px; }
+    }
+    @media (max-width: 360px) {
+      .mini-grid { grid-template-columns: 1fr; }
+      .mobile-menu .m-actions { grid-template-columns: 1fr; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { transition: none !important; animation: none !important; }
+      .reveal { opacity: 1; transform: none; }
     }
   </style>
 </head>
-<body>
+<body class="no-js">
 
-<!-- ====== NAVBAR ====== -->
-<nav class="navbar navbar-expand-lg navbar-custom">
+<!-- ====== HEADER ====== -->
+<header class="site-header">
   <div class="container">
-    <a class="navbar-brand fw-bold" href="index.html">
-      <i class="bi bi-currency-bitcoin me-2"></i>RND Staking
-      <span class="domain-badge ms-2">staking.randigital.in</span>
+    <a class="brand" href="index.html" aria-label="RND Staking home">
+      <span class="brand-mark" aria-hidden="true">R</span>
+      <span>RND Staking<span class="brand-domain">staking.randigital.in</span></span>
     </a>
-    <button class="navbar-toggler border-0" type="button" data-bs-toggle="collapse" data-bs-target="#mainNav" style="color:#fff;font-size:1.5rem;">
-      <i class="bi bi-list"></i>
+
+    <nav class="nav-links" aria-label="Main">
+      <a href="#features">Features</a>
+      <a href="#how-it-works">How it works</a>
+      <a href="#plans">Plans</a>
+      <a href="#referral">Referral</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+
+    <div class="nav-actions">
+      <a class="btn btn-ghost" href="login.html">Login</a>
+      <a class="btn btn-primary" href="register.html">Register</a>
+    </div>
+
+    <button class="menu-toggle" id="menuToggle" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="mobileMenu">
+      <i class="bi bi-list" aria-hidden="true"></i>
     </button>
-    <div class="collapse navbar-collapse" id="mainNav">
-      <ul class="navbar-nav ms-auto mb-2 mb-lg-0 align-items-center">
-        <li class="nav-item"><a class="nav-link text-light" href="#features">Features</a></li>
-        <li class="nav-item"><a class="nav-link text-light" href="#plans">Plans</a></li>
-        <li class="nav-item"><a class="btn btn-outline-light-custom me-2" href="login.html">Login</a></li>
-        <li class="nav-item"><a class="btn btn-primary-custom" href="register.html">Register</a></li>
-      </ul>
+  </div>
+</header>
+
+<div class="mobile-menu" id="mobileMenu" aria-hidden="true">
+  <a class="m-link" href="#features"><i class="bi bi-grid" aria-hidden="true"></i>Features</a>
+  <a class="m-link" href="#how-it-works"><i class="bi bi-signpost-split" aria-hidden="true"></i>How it works</a>
+  <a class="m-link" href="#plans"><i class="bi bi-layers" aria-hidden="true"></i>Plans</a>
+  <a class="m-link" href="#referral"><i class="bi bi-people" aria-hidden="true"></i>Referral</a>
+  <a class="m-link" href="#faq"><i class="bi bi-question-circle" aria-hidden="true"></i>FAQ</a>
+  <div class="m-actions">
+    <a class="btn btn-ghost" href="login.html">Login</a>
+    <a class="btn btn-primary" href="register.html">Register</a>
+  </div>
+</div>
+
+<main>
+
+  <!-- ====== HERO ====== -->
+  <section class="hero">
+    <div class="container hero-grid">
+      <div>
+        <span class="pill pill-gold"><i class="bi bi-database" aria-hidden="true"></i> Total Supply: 20,000 RND</span>
+
+        <h1>Stake RND Tokens.<br><span class="grad">Earn Up to 100% Bonus.</span></h1>
+        <p class="hero-lead">Lock your tokens and receive rewards through daily automatic release. Refer friends and earn commission across five levels of your network.</p>
+
+        <div class="hero-cta">
+          <a href="register.html" class="btn btn-primary btn-lg">Get Started <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+          <a href="#plans" class="btn btn-ghost btn-lg">View Plans</a>
+        </div>
+
+        <ul class="hero-checks">
+          <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>Min. 10 USDT</li>
+          <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>Daily Automatic Release</li>
+          <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>Limited: 20,000 RND</li>
+        </ul>
+
+        <div class="commission-mini">
+          <div class="label">Multi-Level Referral Commission</div>
+          <div class="levels-inline">
+            <span>L1<b>8%</b></span>
+            <span>L2<b>4%</b></span>
+            <span>L3<b>2%</b></span>
+            <span>L4<b>1%</b></span>
+            <span>L5<b>1%</b></span>
+          </div>
+        </div>
+      </div>
+
+      <aside class="panel" aria-label="Staking plans summary">
+        <div class="panel-head">
+          <h3><i class="bi bi-lightning-charge-fill" aria-hidden="true"></i>Staking Plans</h3>
+          <span class="pill pill-green"><i class="bi bi-arrow-repeat" aria-hidden="true"></i>Daily release</span>
+        </div>
+
+        <div class="plan-row">
+          <div class="dur">6<small>MONTHS</small></div>
+          <div class="meta">
+            <strong>180 days lock</strong>
+            <span>Min $10</span>
+            <div class="bar"><i style="width:25%"></i></div>
+          </div>
+          <div class="bonus">25%<small>bonus</small></div>
+        </div>
+
+        <div class="plan-row">
+          <div class="dur">12<small>MONTHS</small></div>
+          <div class="meta">
+            <strong>365 days lock</strong>
+            <span>Min $100</span>
+            <div class="bar"><i style="width:60%"></i></div>
+          </div>
+          <div class="bonus">60%<small>bonus</small></div>
+        </div>
+
+        <div class="plan-row gold">
+          <div class="dur">18<small>MONTHS</small></div>
+          <div class="meta">
+            <strong>540 days lock</strong>
+            <span>Min $200</span>
+            <div class="bar"><i style="width:100%"></i></div>
+          </div>
+          <div class="bonus">100%<small>bonus</small></div>
+        </div>
+
+        <div class="mini-grid">
+          <div class="mini">
+            <div class="k">Referral Wallet withdrawal</div>
+            <div class="v" style="color:var(--rnd-gold)">Min 20 USDT</div>
+          </div>
+          <div class="mini">
+            <div class="k">RND Wallet withdrawal</div>
+            <div class="v" style="color:var(--rnd-mint)">Min 5 RND</div>
+          </div>
+        </div>
+
+        <a href="register.html" class="btn btn-primary btn-block">Join Now</a>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ====== KEY FACTS STRIP (static facts only, no live statistics) ====== -->
+  <div class="stats">
+    <div class="container stats-grid">
+      <div class="stat"><div class="num">20,000</div><div class="lbl">Total RND supply</div></div>
+      <div class="stat"><div class="num">Up to 100%</div><div class="lbl">Staking bonus</div></div>
+      <div class="stat"><div class="num">5 Levels</div><div class="lbl">Referral commission</div></div>
+      <div class="stat"><div class="num">24–48 h</div><div class="lbl">Withdrawal processing</div></div>
     </div>
   </div>
-</nav>
 
-<!-- ====== HERO SECTION ====== -->
-<section class="hero">
-  <div class="container">
-    <div class="row align-items-center g-5">
-      <div class="col-lg-6">
-        <!-- 🔥 NEW: Supply Badge -->
-        <div class="mb-3">
-          <span class="supply-badge">
-            <i class="bi bi-database"></i> Total Supply: 20,000 RND
-          </span>
-        </div>
-        
-        <h1 class="display-4 fw-bold">Stake RND Tokens <br><span class="text-green">Earn Up to 100% Bonus</span></h1>
-        <p class="lead text-muted" style="font-size:1.1rem;">Lock your tokens and earn daily automatic release rewards. Refer friends and earn multi-level commission.</p>
-        
-        <div class="d-flex flex-wrap gap-3 mt-4">
-          <a href="register.html" class="btn btn-primary-custom btn-lg">Get Started <i class="bi bi-arrow-right ms-2"></i></a>
-          <a href="#plans" class="btn btn-outline-light-custom btn-lg">View Plans</a>
-        </div>
-        
-        <div class="mt-4 d-flex flex-wrap gap-4">
-          <div><i class="bi bi-check-circle-fill text-green me-2"></i> <span class="text-light">Min. 10 USDT</span></div>
-          <div><i class="bi bi-check-circle-fill text-green me-2"></i> <span class="text-light">Daily Automatic Release</span></div>
-          <div><i class="bi bi-check-circle-fill text-green me-2"></i> <span class="text-light">Limited: 20,000 RND</span></div>
-        </div>
-        
-        <!-- 🔥 NEW: Referral Commission Breakdown -->
-        <div class="mt-3">
-          <span class="text-muted small">Multi-Level Referral Commission:</span>
-          <div class="commission-levels mt-1">
-            <span class="level">L1 <span>8%</span></span>
-            <span class="level">L2 <span>4%</span></span>
-            <span class="level">L3 <span>2%</span></span>
-            <span class="level">L4 <span>1%</span></span>
-            <span class="level">L5 <span>1%</span></span>
-          </div>
-          <div class="text-muted small mt-1" style="font-size:0.65rem;">
-            <i class="bi bi-info-circle me-1"></i> Commission credited instantly after successful package purchase
-          </div>
-        </div>
+  <!-- ====== FEATURES ====== -->
+  <section id="features" class="block">
+    <div class="container">
+      <div class="section-head reveal">
+        <span class="eyebrow">Why RND Staking</span>
+        <h2>Everything you need to <span class="text-green">stake and grow</span></h2>
+        <p>A transparent staking platform with daily releases, separate wallets and a multi-level referral programme.</p>
       </div>
-      
-      <div class="col-lg-6">
-        <div class="card-dark">
-          <h5 class="text-green mb-3"><i class="bi bi-fire me-2"></i>🔥 Staking Plans</h5>
-          
-          <div class="row g-3">
-            <div class="col-4">
-              <div class="bg-dark p-3 rounded text-center" style="background:rgba(8,14,26,0.6) !important;">
-                <small>6 Months</small>
-                <br><strong class="text-green">25% Bonus</strong>
-                <br><small style="color:#556688;">Min $10</small>
-              </div>
-            </div>
-            <div class="col-4">
-              <div class="bg-dark p-3 rounded text-center" style="background:rgba(8,14,26,0.6) !important;">
-                <small>12 Months</small>
-                <br><strong class="text-green">60% Bonus</strong>
-                <br><small style="color:#556688;">Min $100</small>
-              </div>
-            </div>
-            <div class="col-4">
-              <div class="bg-dark p-3 rounded text-center" style="background:rgba(8,14,26,0.6) !important;">
-                <small>18 Months</small>
-                <br><strong class="text-green">100% Bonus</strong>
-                <br><small style="color:#556688;">Min $200</small>
-              </div>
-            </div>
-          </div>
-          
-          <hr class="border-secondary">
-          
-          <p><i class="bi bi-check-circle-fill text-green me-2"></i> Minimum Deposit: 10 USDT</p>
-          <p><i class="bi bi-check-circle-fill text-green me-2"></i> Daily Automatic Release</p>
-          <p><i class="bi bi-check-circle-fill text-green me-2"></i> Multi-Level Referral: 8% + 4% + 2% + 1% + 1%</p>
-          <p><i class="bi bi-check-circle-fill text-green me-2"></i> Pending Release Support</p>
-          
-          <!-- 🔥 NEW: Withdrawal Info -->
-          <div class="withdrawal-info mt-3">
-            <div class="row g-2">
-              <div class="col-6">
-                <div style="font-size:0.65rem;color:#8899bb;">Referral Wallet</div>
-                <div class="min-amount" style="color:#fbbf24;">Min 20 USDT</div>
-              </div>
-              <div class="col-6">
-                <div style="font-size:0.65rem;color:#8899bb;">RND Wallet</div>
-                <div class="min-amount" style="color:#34d399;">Min 5 RND</div>
-              </div>
-            </div>
-          </div>
-          
-          <a href="register.html" class="btn btn-primary-custom w-100 mt-3">Join Now</a>
-        </div>
-      </div>
-    </div>
-  </div>
-</section>
 
-<!-- ====== FEATURES ====== -->
-<section id="features" class="py-5">
-  <div class="container">
-    <div class="text-center mb-5">
-      <h2 class="fw-bold">Why Choose <span class="text-green">RND Staking</span></h2>
-      <p class="text-muted">Secure, transparent, and profitable staking platform</p>
+      <div class="features-grid">
+        <div class="card reveal">
+          <div class="icon-box"><i class="bi bi-clock-history" aria-hidden="true"></i></div>
+          <h3>Daily Release</h3>
+          <p>Your staked RND and bonus are released to your RND Wallet automatically every day.</p>
+        </div>
+        <div class="card reveal">
+          <div class="icon-box"><i class="bi bi-hourglass-split" aria-hidden="true"></i></div>
+          <h3>Pending Release</h3>
+          <p>Missed a day? Pending releases are credited automatically the next time you log in.</p>
+        </div>
+        <div class="card reveal">
+          <div class="icon-box"><i class="bi bi-graph-up-arrow" aria-hidden="true"></i></div>
+          <h3>High Bonus</h3>
+          <p>Earn a 25%, 60% or 100% bonus on staked tokens depending on your plan duration.</p>
+        </div>
+        <div class="card reveal">
+          <div class="icon-box"><i class="bi bi-people" aria-hidden="true"></i></div>
+          <h3>Multi-Level Referral</h3>
+          <p>Earn 8% + 4% + 2% + 1% + 1% from package purchases across your referral network.</p>
+        </div>
+        <div class="card reveal">
+          <div class="icon-box"><i class="bi bi-wallet2" aria-hidden="true"></i></div>
+          <h3>Separate Wallets</h3>
+          <p>Deposit, Referral and RND wallets are kept separate so every balance is easy to track.</p>
+        </div>
+        <div class="card reveal">
+          <div class="icon-box"><i class="bi bi-arrow-left-right" aria-hidden="true"></i></div>
+          <h3>Easy Withdrawal</h3>
+          <p>Request withdrawals from your RND Wallet or Referral Wallet straight from your dashboard.</p>
+        </div>
+        <div class="card reveal">
+          <div class="icon-box"><i class="bi bi-receipt" aria-hidden="true"></i></div>
+          <h3>Invoice Download</h3>
+          <p>Download complete package statements and invoices whenever you need them.</p>
+        </div>
+        <div class="card reveal">
+          <div class="icon-box"><i class="bi bi-shield-lock" aria-hidden="true"></i></div>
+          <h3>Protected Withdrawals</h3>
+          <p>A separate withdrawal password adds an extra check before any funds leave your account.</p>
+        </div>
+      </div>
     </div>
-    <div class="row g-4">
-      <div class="col-md-3">
-        <div class="feature-card">
-          <div class="icon"><i class="bi bi-shield-check"></i></div>
-          <h5>Secure & Backup</h5>
-          <p>Bank-grade security with automatic backup & recovery system</p>
-        </div>
-      </div>
-      <div class="col-md-3">
-        <div class="feature-card">
-          <div class="icon"><i class="bi bi-graph-up-arrow"></i></div>
-          <h5>High Bonus</h5>
-          <p>Earn up to 100% bonus on your staked tokens with daily release</p>
-        </div>
-      </div>
-      <div class="col-md-3">
-        <div class="feature-card">
-          <div class="icon"><i class="bi bi-people"></i></div>
-          <h5>Multi-Level Referral</h5>
-          <p>Earn 8% + 4% + 2% + 1% + 1% from your referral network</p>
-        </div>
-      </div>
-      <div class="col-md-3">
-        <div class="feature-card">
-          <div class="icon"><i class="bi bi-clock-history"></i></div>
-          <h5>Daily Release</h5>
-          <p>Get daily automatic release with pending release support</p>
-        </div>
-      </div>
-    </div>
-  </div>
-</section>
+  </section>
 
-<!-- ====== PLANS ====== -->
-<section id="plans" class="py-5" style="background:rgba(8,14,26,0.4);">
-  <div class="container">
-    <div class="text-center mb-5">
-      <h2 class="fw-bold">Our <span class="text-green">Staking Plans</span></h2>
-      <p class="text-muted">Choose the plan that best suits your investment goals</p>
-      <p class="text-muted small">All plans include <span class="text-green">Daily Automatic Release</span> with <span class="text-green">Pending Release</span> support</p>
-      <div class="mt-2">
-        <span class="supply-badge"><i class="bi bi-database"></i> Total Supply: 20,000 RND</span>
+  <!-- ====== HOW IT WORKS ====== -->
+  <section id="how-it-works" class="block alt">
+    <div class="container">
+      <div class="section-head reveal">
+        <span class="eyebrow">How it works</span>
+        <h2>Start staking in <span class="text-green">four steps</span></h2>
+      </div>
+
+      <div class="steps">
+        <div class="card step reveal">
+          <h3>Create your account</h3>
+          <p>Register with your email and, if you were invited, your sponsor's referral code.</p>
+        </div>
+        <div class="card step reveal">
+          <h3>Deposit USDT</h3>
+          <p>Add USDT (BEP20) to your Deposit Wallet. The minimum deposit is 10 USDT.</p>
+        </div>
+        <div class="card step reveal">
+          <h3>Choose a plan</h3>
+          <p>Pick a 6, 12 or 18 month package. Longer plans carry a higher bonus.</p>
+        </div>
+        <div class="card step reveal">
+          <h3>Receive daily release</h3>
+          <p>RND is released to your RND Wallet every day until the plan completes.</p>
+        </div>
       </div>
     </div>
-    
-    <div class="row g-4 justify-content-center">
-      <!-- 6 Months Plan -->
-      <div class="col-md-3">
-        <div class="card-dark text-center">
-          <h5 class="text-green">6 Months</h5>
-          <h3 class="fw-bold mt-2">$10 <small style="font-size:0.8rem;color:#556688;">Min</small></h3>
-          <p class="text-muted small">25% Bonus • 180 Days</p>
-          <ul class="list-unstyled text-start mt-3" style="color:#a0b8d0;font-size:0.85rem;">
-            <li><i class="bi bi-check-circle text-green me-2"></i>25% Bonus</li>
-            <li><i class="bi bi-check-circle text-green me-2"></i>180 Days Lock</li>
-            <li><i class="bi bi-check-circle text-green me-2"></i>Daily Release</li>
-            <li><i class="bi bi-check-circle text-green me-2"></i>Min $10</li>
+  </section>
+
+  <!-- ====== PLANS ====== -->
+  <section id="plans" class="block">
+    <div class="container">
+      <div class="section-head reveal">
+        <span class="eyebrow">Staking Plans</span>
+        <h2>Choose the plan that <span class="text-green">fits your goals</span></h2>
+        <p>All plans include daily automatic release with pending release support.</p>
+      </div>
+
+      <div class="plans-grid">
+        <!-- 6 Months -->
+        <div class="plan reveal">
+          <div class="plan-name">6 Months</div>
+          <div class="plan-bonus">25%<small>bonus</small></div>
+          <div class="plan-min">Minimum <b>$10</b> • 180 days</div>
+          <ul>
+            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>25% bonus on staked RND</li>
+            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>180 days lock</li>
+            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>Daily automatic release</li>
+            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>Pending release support</li>
           </ul>
-          <a href="register.html" class="btn btn-primary-custom w-100 mt-2">Start Now</a>
+          <a href="register.html" class="btn btn-ghost btn-block">Start Now</a>
         </div>
-      </div>
-      
-      <!-- 12 Months Plan -->
-      <div class="col-md-3">
-        <div class="card-dark text-center" style="border-color:rgba(46,204,113,0.3);">
-          <h5 class="text-green">12 Months</h5>
-          <h3 class="fw-bold mt-2">$100 <small style="font-size:0.8rem;color:#556688;">Min</small></h3>
-          <p class="text-muted small">60% Bonus • 365 Days</p>
-          <ul class="list-unstyled text-start mt-3" style="color:#a0b8d0;font-size:0.85rem;">
-            <li><i class="bi bi-check-circle text-green me-2"></i>60% Bonus</li>
-            <li><i class="bi bi-check-circle text-green me-2"></i>365 Days Lock</li>
-            <li><i class="bi bi-check-circle text-green me-2"></i>Daily Release</li>
-            <li><i class="bi bi-check-circle text-green me-2"></i>Min $100</li>
-          </ul>
-          <a href="register.html" class="btn btn-primary-custom w-100 mt-2">Start Now</a>
-        </div>
-      </div>
-      
-      <!-- 18 Months Plan -->
-      <div class="col-md-3">
-        <div class="card-dark text-center" style="border-color:rgba(251,191,36,0.2);">
-          <h5 style="color:#fbbf24;">18 Months</h5>
-          <h3 class="fw-bold mt-2">$200 <small style="font-size:0.8rem;color:#556688;">Min</small></h3>
-          <p class="text-muted small">100% Bonus • 540 Days</p>
-          <ul class="list-unstyled text-start mt-3" style="color:#a0b8d0;font-size:0.85rem;">
-            <li><i class="bi bi-check-circle" style="color:#fbbf24;"></i><span class="ms-2">100% Bonus</span></li>
-            <li><i class="bi bi-check-circle" style="color:#fbbf24;"></i><span class="ms-2">540 Days Lock</span></li>
-            <li><i class="bi bi-check-circle" style="color:#fbbf24;"></i><span class="ms-2">Daily Release</span></li>
-            <li><i class="bi bi-check-circle" style="color:#fbbf24;"></i><span class="ms-2">Min $200</span></li>
-          </ul>
-          <a href="register.html" class="btn btn-primary-custom w-100 mt-2">Start Now</a>
-        </div>
-      </div>
-    </div>
-    
-    <!-- Referral Commission Breakdown -->
-    <div class="row mt-5">
-      <div class="col-12">
-        <div class="card-dark text-center">
-          <h5 class="text-green"><i class="bi bi-people me-2"></i>Referral Commission Structure</h5>
-          <p class="text-muted small">Earn from your entire referral network</p>
-          <p class="text-muted small" style="font-size:0.7rem;">
-            <i class="bi bi-info-circle me-1"></i> Commission is credited instantly after successful package purchase
-          </p>
-          
-          <div class="d-flex flex-wrap justify-content-center gap-3 mt-3">
-            <div class="bg-dark p-3 rounded" style="background:rgba(8,14,26,0.6) !important;min-width:100px;">
-              <div style="font-size:1.2rem;font-weight:700;color:#2ecc71;">8%</div>
-              <div style="font-size:0.7rem;color:#8899bb;">Level 1</div>
-            </div>
-            <div class="bg-dark p-3 rounded" style="background:rgba(8,14,26,0.6) !important;min-width:100px;">
-              <div style="font-size:1.2rem;font-weight:700;color:#34d399;">4%</div>
-              <div style="font-size:0.7rem;color:#8899bb;">Level 2</div>
-            </div>
-            <div class="bg-dark p-3 rounded" style="background:rgba(8,14,26,0.6) !important;min-width:100px;">
-              <div style="font-size:1.2rem;font-weight:700;color:#60a5fa;">2%</div>
-              <div style="font-size:0.7rem;color:#8899bb;">Level 3</div>
-            </div>
-            <div class="bg-dark p-3 rounded" style="background:rgba(8,14,26,0.6) !important;min-width:100px;">
-              <div style="font-size:1.2rem;font-weight:700;color:#a78bfa;">1%</div>
-              <div style="font-size:0.7rem;color:#8899bb;">Level 4</div>
-            </div>
-            <div class="bg-dark p-3 rounded" style="background:rgba(8,14,26,0.6) !important;min-width:100px;">
-              <div style="font-size:1.2rem;font-weight:700;color:#f472b6;">1%</div>
-              <div style="font-size:0.7rem;color:#8899bb;">Level 5</div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-    
-    <!-- 🔥 NEW: Withdrawal Information Section -->
-    <div class="row mt-4">
-      <div class="col-12">
-        <div class="card-dark text-center">
-          <h5 class="text-green"><i class="bi bi-wallet2 me-2"></i>Withdrawal Information</h5>
-          <div class="row g-3 mt-2 justify-content-center">
-            <div class="col-md-3">
-              <div class="bg-dark p-3 rounded" style="background:rgba(8,14,26,0.6) !important;">
-                <div style="font-size:0.7rem;color:#8899bb;">Referral Wallet</div>
-                <div style="font-size:1.3rem;font-weight:700;color:#fbbf24;">Min 20 USDT</div>
-                <div style="font-size:0.6rem;color:#556688;">Minimum withdrawal amount</div>
-              </div>
-            </div>
-            <div class="col-md-3">
-              <div class="bg-dark p-3 rounded" style="background:rgba(8,14,26,0.6) !important;">
-                <div style="font-size:0.7rem;color:#8899bb;">RND Wallet</div>
-                <div style="font-size:1.3rem;font-weight:700;color:#34d399;">Min 5 RND</div>
-                <div style="font-size:0.6rem;color:#556688;">Minimum withdrawal amount</div>
-              </div>
-            </div>
-            <div class="col-md-3">
-              <div class="bg-dark p-3 rounded" style="background:rgba(8,14,26,0.6) !important;">
-                <div style="font-size:0.7rem;color:#8899bb;">Processing Time</div>
-                <div style="font-size:1.1rem;font-weight:700;color:#60a5fa;">24-48 Hours</div>
-                <div style="font-size:0.6rem;color:#556688;">Admin approval required</div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-</section>
 
-<!-- ====== FEATURES SECTION 2 ====== -->
-<section class="py-5">
-  <div class="container">
-    <div class="row g-4">
-      <div class="col-md-3">
-        <div class="feature-card">
-          <div class="icon"><i class="bi bi-wallet2"></i></div>
-          <h5>Dual Wallet System</h5>
-          <p>Separate RND Wallet and Referral Wallet for easy management</p>
+        <!-- 12 Months -->
+        <div class="plan reveal">
+          <div class="plan-name">12 Months</div>
+          <div class="plan-bonus">60%<small>bonus</small></div>
+          <div class="plan-min">Minimum <b>$100</b> • 365 days</div>
+          <ul>
+            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>60% bonus on staked RND</li>
+            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>365 days lock</li>
+            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>Daily automatic release</li>
+            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>Pending release support</li>
+          </ul>
+          <a href="register.html" class="btn btn-primary btn-block">Start Now</a>
         </div>
-      </div>
-      <div class="col-md-3">
-        <div class="feature-card">
-          <div class="icon"><i class="bi bi-arrow-left-right"></i></div>
-          <h5>Easy Withdrawal</h5>
-          <p>Withdraw from both RND and Referral wallets anytime</p>
-        </div>
-      </div>
-      <div class="col-md-3">
-        <div class="feature-card">
-          <div class="icon"><i class="bi bi-receipt"></i></div>
-          <h5>Invoice Download</h5>
-          <p>Download complete package statements and invoices</p>
-        </div>
-      </div>
-      <div class="col-md-3">
-        <div class="feature-card">
-          <div class="icon"><i class="bi bi-clock-fill"></i></div>
-          <h5>Pending Release</h5>
-          <p>Automatic pending release for missed daily releases</p>
+
+        <!-- 18 Months -->
+        <div class="plan featured reveal">
+          <span class="pill pill-gold plan-tag"><i class="bi bi-star-fill" aria-hidden="true"></i>Highest bonus</span>
+          <div class="plan-name">18 Months</div>
+          <div class="plan-bonus">100%<small>bonus</small></div>
+          <div class="plan-min">Minimum <b>$200</b> • 540 days</div>
+          <ul>
+            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>100% bonus on staked RND</li>
+            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>540 days lock</li>
+            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>Daily automatic release</li>
+            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>Pending release support</li>
+          </ul>
+          <a href="register.html" class="btn btn-primary btn-block">Start Now</a>
         </div>
       </div>
     </div>
-  </div>
-</section>
+  </section>
+
+  <!-- ====== REFERRAL ====== -->
+  <section id="referral" class="block alt">
+    <div class="container">
+      <div class="section-head reveal">
+        <span class="eyebrow">Referral Programme</span>
+        <h2>Earn from your <span class="text-green">entire network</span></h2>
+        <p>Commission is credited automatically to your Referral Wallet after a successful package purchase in your network.</p>
+      </div>
+
+      <div class="ref-wrap">
+        <div class="level-list reveal">
+          <div class="level lv-1"><span class="lv">Level 1</span><div class="bar"><i></i></div><span class="pct">8%</span></div>
+          <div class="level lv-2"><span class="lv">Level 2</span><div class="bar"><i></i></div><span class="pct">4%</span></div>
+          <div class="level lv-3"><span class="lv">Level 3</span><div class="bar"><i></i></div><span class="pct">2%</span></div>
+          <div class="level lv-4"><span class="lv">Level 4</span><div class="bar"><i></i></div><span class="pct">1%</span></div>
+          <div class="level lv-5"><span class="lv">Level 5</span><div class="bar"><i></i></div><span class="pct">1%</span></div>
+        </div>
+
+        <div class="card example reveal">
+          <h3>Example: a $100 package</h3>
+          <p>When someone in your network buys a $100 package, commission is shared up the chain like this:</p>
+          <table>
+            <thead><tr><th>Level</th><th>Rate</th><th>Commission</th></tr></thead>
+            <tbody>
+              <tr><td>Level 1 (direct)</td><td>8%</td><td>$8.00</td></tr>
+              <tr><td>Level 2</td><td>4%</td><td>$4.00</td></tr>
+              <tr><td>Level 3</td><td>2%</td><td>$2.00</td></tr>
+              <tr><td>Level 4</td><td>1%</td><td>$1.00</td></tr>
+              <tr><td>Level 5</td><td>1%</td><td>$1.00</td></tr>
+            </tbody>
+            <tfoot><tr><td>Total across 5 levels</td><td>16%</td><td>$16.00</td></tr></tfoot>
+          </table>
+          <div class="note"><i class="bi bi-info-circle" aria-hidden="true"></i><span>Each upline member receives only the rate for their own level.</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====== WITHDRAWAL INFO ====== -->
+  <section id="withdrawals" class="block">
+    <div class="container">
+      <div class="section-head reveal">
+        <span class="eyebrow">Withdrawals</span>
+        <h2>Simple, <span class="text-green">reviewed</span> withdrawals</h2>
+        <p>Every withdrawal request is checked and approved by the admin team before payment.</p>
+      </div>
+
+      <div class="wd-grid">
+        <div class="card wd reveal">
+          <div class="icon-box" style="background:rgba(251,191,36,0.12);color:var(--rnd-gold)"><i class="bi bi-people-fill" aria-hidden="true"></i></div>
+          <div class="k">Referral Wallet</div>
+          <div class="v" style="color:var(--rnd-gold)">Min 20 USDT</div>
+          <div class="s">Minimum withdrawal amount (BEP20)</div>
+        </div>
+        <div class="card wd reveal">
+          <div class="icon-box"><i class="bi bi-coin" aria-hidden="true"></i></div>
+          <div class="k">RND Wallet</div>
+          <div class="v" style="color:var(--rnd-mint)">Min 5 RND</div>
+          <div class="s">Minimum withdrawal amount (BEP20)</div>
+        </div>
+        <div class="card wd reveal">
+          <div class="icon-box" style="background:rgba(96,165,250,0.12);color:var(--rnd-blue)"><i class="bi bi-stopwatch" aria-hidden="true"></i></div>
+          <div class="k">Processing Time</div>
+          <div class="v" style="color:var(--rnd-blue)">24–48 Hours</div>
+          <div class="s">Admin approval required</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====== FAQ ====== -->
+  <section id="faq" class="block alt">
+    <div class="container">
+      <div class="section-head reveal">
+        <span class="eyebrow">FAQ</span>
+        <h2>Common <span class="text-green">questions</span></h2>
+      </div>
+
+      <div class="faq">
+        <details class="reveal">
+          <summary>What is the minimum amount to start? <i class="bi bi-plus-lg" aria-hidden="true"></i></summary>
+          <p>The minimum deposit is 10 USDT. The 6 month plan starts at $10, the 12 month plan at $100 and the 18 month plan at $200.</p>
+        </details>
+        <details class="reveal">
+          <summary>How does the daily release work? <i class="bi bi-plus-lg" aria-hidden="true"></i></summary>
+          <p>Your staked RND plus the plan bonus is divided across the plan duration and released to your RND Wallet each day. If a day is missed, it is added as a pending release and credited automatically.</p>
+        </details>
+        <details class="reveal">
+          <summary>Which network is used for deposits and withdrawals? <i class="bi bi-plus-lg" aria-hidden="true"></i></summary>
+          <p>USDT deposits and all withdrawals use the BNB Smart Chain (BEP20) network. Always double-check your wallet address before submitting.</p>
+        </details>
+        <details class="reveal">
+          <summary>When is referral commission paid? <i class="bi bi-plus-lg" aria-hidden="true"></i></summary>
+          <p>Commission is credited to the Referral Wallet of each eligible upline member after a successful package purchase, up to five levels deep.</p>
+        </details>
+        <details class="reveal">
+          <summary>How long do withdrawals take? <i class="bi bi-plus-lg" aria-hidden="true"></i></summary>
+          <p>Withdrawal requests are reviewed by the admin team and are usually processed within 24–48 hours.</p>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====== CTA ====== -->
+  <section class="block" style="padding-bottom:0">
+    <div class="container">
+      <div class="cta-band reveal">
+        <h2>Ready to start <span class="text-green">staking RND</span>?</h2>
+        <p>Create your account in minutes. Only 20,000 RND will ever exist.</p>
+        <div class="hero-cta">
+          <a href="register.html" class="btn btn-primary btn-lg">Create Account <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+          <a href="login.html" class="btn btn-ghost btn-lg">I already have an account</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
 
 <!-- ====== FOOTER ====== -->
 <footer>
   <div class="container">
-    <div class="row align-items-center">
-      <div class="col-md-6">
-        <a class="navbar-brand fw-bold text-white" href="#">
-          <i class="bi bi-currency-bitcoin text-green me-2"></i>RND Staking
+    <div class="footer-grid">
+      <div>
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">R</span>
+          <span>RND Staking</span>
         </a>
-        <div class="mt-2">
-          <span class="supply-badge"><i class="bi bi-database"></i> Total Supply: 20,000 RND</span>
-          <span class="domain-badge ms-2">staking.randigital.in</span>
+        <p class="text-muted" style="font-size:0.9rem;margin-top:14px;max-width:360px;">Secure staking • Daily automatic release • Pending release support</p>
+        <div class="footer-badges">
+          <span class="pill pill-gold"><i class="bi bi-database" aria-hidden="true"></i>Total Supply: 20,000 RND</span>
+          <span class="pill pill-green">staking.randigital.in</span>
         </div>
-        <p class="text-muted small mt-2">&copy; 2026 Ran Digital (RND) — Staking Platform</p>
-        <p class="text-muted small" style="font-size:0.65rem;">Secure Staking • Daily Automatic Release • Pending Release Support</p>
       </div>
-      <div class="col-md-6 text-md-end">
-        <a href="login.html" class="text-muted me-3">Login</a>
-        <a href="register.html" class="text-green">Register</a>
+      <div>
+        <h4>Platform</h4>
+        <ul>
+          <li><a href="#features">Features</a></li>
+          <li><a href="#plans">Staking Plans</a></li>
+          <li><a href="#referral">Referral Programme</a></li>
+          <li><a href="#faq">FAQ</a></li>
+        </ul>
       </div>
+      <div>
+        <h4>Account</h4>
+        <ul>
+          <li><a href="login.html">Login</a></li>
+          <li><a href="register.html">Register</a></li>
+          <li><a href="support.html">Support</a></li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="footer-bottom">
+      <span>&copy; <span id="year">2026</span> Ran Digital (RND) — Staking Platform</span>
+      <span>Crypto assets are volatile. Only stake what you can afford to lock.</span>
     </div>
   </div>
 </footer>
 
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0-alpha1/dist/js/bootstrap.bundle.min.js"></script>
+<!-- ====== PAGE SCRIPT (no Firebase on this page = zero database cost) ====== -->
+<script>
+  (function () {
+    'use strict';
+    document.body.classList.remove('no-js');
+
+    // Footer year
+    var y = document.getElementById('year');
+    if (y) y.textContent = String(new Date().getFullYear());
+
+    // Mobile menu
+    var toggle = document.getElementById('menuToggle');
+    var menu = document.getElementById('mobileMenu');
+    function setMenu(open) {
+      if (!toggle || !menu) return;
+      menu.classList.toggle('open', open);
+      menu.setAttribute('aria-hidden', open ? 'false' : 'true');
+      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      toggle.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
+      toggle.innerHTML = open ? '<i class="bi bi-x-lg" aria-hidden="true"></i>' : '<i class="bi bi-list" aria-hidden="true"></i>';
+    }
+    if (toggle && menu) {
+      toggle.addEventListener('click', function () { setMenu(!menu.classList.contains('open')); });
+      menu.addEventListener('click', function (e) { if (e.target.closest('a')) setMenu(false); });
+      document.addEventListener('keydown', function (e) { if (e.key === 'Escape') setMenu(false); });
+      window.addEventListener('resize', function () { if (window.innerWidth > 960) setMenu(false); });
+    }
+
+    // Lightweight reveal-on-scroll
+    var items = document.querySelectorAll('.reveal');
+    if ('IntersectionObserver' in window) {
+      var io = new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          if (entry.isIntersecting) { entry.target.classList.add('in'); io.unobserve(entry.target); }
+        });
+      }, { rootMargin: '0px 0px -8% 0px', threshold: 0.08 });
+      items.forEach(function (el) { io.observe(el); });
+    } else {
+      items.forEach(function (el) { el.classList.add('in'); });
+    }
+  })();
+</script>
 </body>
 </html>
