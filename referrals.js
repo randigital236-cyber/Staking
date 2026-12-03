@@ -1,5 +1,15 @@
 // ============================================================
-// RND STAKING - REFERRALS.JS (v6.1 - Low Bandwidth Edition)
+// RND STAKING - REFERRALS.JS (v7 - 2026 redesign)
+// ============================================================
+// v7 (vs v6.1):
+//   - New design (same app shell as the dashboard).
+//   - Firebase cost: team members are read from the small
+//     users/{uid}/directReferrals list (+ 2 tiny fields per member)
+//     instead of downloading every member's WHOLE user record.
+//     If that list is missing/incomplete (old accounts), it falls back
+//     to the old indexed referredBy search, so nobody is missed.
+//   - Members also matched by uid (not only referral code).
+//   - Commission column clearly marked as an estimate.
 // ============================================================
 // 📌 RULES:
 // 1. Clean UI - koi warning message user ko nahi
@@ -49,7 +59,7 @@ const FETCH_CONCURRENCY = 8;     // parallel queries for deeper levels
 const MASK_DOWNLINE_EMAIL = true; // Level 2-5 ki email partially hidden (privacy)
 const LEVELS = [1, 2, 3, 4, 5];
 const RATES = { 1: 0.08, 2: 0.04, 3: 0.02, 4: 0.01, 5: 0.01 };
-const COLORS = { 1: '#fbbf24', 2: '#60a5fa', 3: '#a78bfa', 4: '#f472b6', 5: '#fb923c' };
+const COLORS = { 1: '#22c55e', 2: '#34d399', 3: '#60a5fa', 4: '#a78bfa', 5: '#f472b6' };
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -94,19 +104,18 @@ function showToast(message, type = 'success') {
     const container = $('toastContainer');
     if (!container) return;
     const toast = document.createElement('div');
-    toast.className = `toast-custom ${type}`;
+    toast.className = `toast-custom ${type === 'success' ? 'success' : 'error'}`;
     const icon = document.createElement('i');
-    icon.className = 'bi ' + (type === 'success'
-        ? 'bi-check-circle-fill text-success'
-        : 'bi-exclamation-triangle-fill text-danger');
+    icon.className = 'bi ' + (type === 'success' ? 'bi-check-circle-fill text-success' : 'bi-exclamation-triangle-fill text-danger');
     const msg = document.createElement('span');
     msg.className = 'toast-msg';
     msg.textContent = message;
     toast.append(icon, msg);
+    while (container.children.length >= 3) container.firstElementChild.remove();
     container.appendChild(toast);
     setTimeout(() => {
         toast.style.opacity = '0';
-        toast.style.transform = 'translateX(100%)';
+        toast.style.transform = 'translateX(30px)';
         setTimeout(() => toast.remove(), 300);
     }, 4000);
 }
@@ -186,6 +195,8 @@ function setupSidebar() {
         document.body.style.overflow = '';
     };
     $('sidebarToggle')?.addEventListener('click', open);
+    $('bottomMenuBtn')?.addEventListener('click', open);
+    window.addEventListener('resize', () => { if (window.innerWidth > 991) close(); });
     $('sidebarClose')?.addEventListener('click', close);
     overlay?.addEventListener('click', close);
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
@@ -206,8 +217,14 @@ function setupSidebar() {
 // ============================================================
 // MEMBERS - indexed queries (poora /users kabhi download nahi)
 // ============================================================
-async function fetchDirectReferrals(code) {
-    // Sirf wahi users jinka referredBy == code
+async function readSmall(path) {
+    const snap = await get(ref(db, path));
+    return snap.exists() ? snap.val() : null;
+}
+
+// OLD method (fallback): indexed search, downloads full records of matches
+async function searchByReferredBy(code) {
+    if (!code) return [];
     const snap = await get(query(ref(db, 'users'), orderByChild('referredBy'), equalTo(code)));
     const out = [];
     snap.forEach(child => {
@@ -218,10 +235,43 @@ async function fetchDirectReferrals(code) {
             email: v.email || '',
             totalStake: num(v.totalStake),
             createdAt: v.createdAt || null,
-            referralCode: v.referralCode || ''
+            referralCode: v.referralCode || child.key
         });
     });
     return out;
+}
+
+// NEW method: small directReferrals list + 2 tiny reads per member
+async function fetchDirectReferrals(parent) {
+    const uid = parent.uid;
+    const code = parent.referralCode || uid;
+    const [dr, l1] = await Promise.all([
+        readSmall(`users/${uid}/directReferrals`),
+        readSmall(`users/${uid}/teamStructure/level1`)
+    ]);
+    const entries = dr && typeof dr === 'object' ? Object.entries(dr).filter(([, v]) => v && typeof v === 'object') : [];
+
+    if (entries.length > 0 && entries.length >= num(l1)) {
+        return runPool(entries, FETCH_CONCURRENCY, async ([key, v]) => {
+            const id = v.uid || key;
+            const [stake, rc] = await Promise.all([
+                readSmall(`users/${id}/totalStake`),
+                readSmall(`users/${id}/referralCode`)
+            ]);
+            return {
+                uid: id,
+                name: v.name || '',
+                email: v.email || '',
+                totalStake: num(stake),
+                createdAt: v.joinedAt || v.createdAt || null,
+                referralCode: rc || id
+            };
+        });
+    }
+
+    // Fallback (old accounts): search by referral code, and by uid if different
+    const lists = await Promise.all([searchByReferredBy(code), code !== uid ? searchByReferredBy(uid) : Promise.resolve([])]);
+    return lists.flat();
 }
 
 function loadLevelData(level) {
@@ -240,19 +290,20 @@ function loadLevelData(level) {
                 return cached;
             }
 
-            let codes;
+            let parents;
             if (level === 1) {
-                codes = summary.referralCode ? [summary.referralCode] : [];
+                parents = [{ uid: currentUserId, referralCode: summary.referralCode || currentUserId }];
             } else {
                 const prev = await loadLevelData(level - 1);
-                codes = [...new Set(prev.map(m => m.referralCode).filter(Boolean))];
+                const seenP = new Set();
+                parents = prev.filter(m => m.uid && !seenP.has(m.uid) && seenP.add(m.uid));
             }
 
             // Loop / duplicate se bachne ke liye: upar ke levels + khud ko skip
             const seen = new Set([currentUserId]);
             for (let l = 1; l < level; l++) levels[l].data.forEach(m => seen.add(m.uid));
 
-            const results = await runPool(codes, FETCH_CONCURRENCY, fetchDirectReferrals);
+            const results = await runPool(parents, 4, fetchDirectReferrals);
             const list = [];
             results.forEach(arr => arr.forEach(m => {
                 if (!seen.has(m.uid)) { seen.add(m.uid); list.push(m); }
@@ -340,15 +391,9 @@ async function loadHistory(reset = false) {
 // ============================================================
 function buildShell() {
     $('referralContent').innerHTML = `
-        <div class="row g-4">
-            <div class="col-12">
-                <h4 class="fw-bold"><i class="bi bi-people text-success me-2"></i>Referral Program</h4>
-                <hr class="border-secondary">
-            </div>
-            <div class="col-12" id="refSummary"></div>
-            <div class="col-12" id="refMembers"></div>
-            <div class="col-12" id="refHistory"></div>
-        </div>`;
+        <div id="refSummary"></div>
+        <section class="section" id="refMembers"></section>
+        <section class="section" id="refHistory"></section>`;
     shellBuilt = true;
 }
 
@@ -368,93 +413,52 @@ function getDerived() {
 
 function renderSummary() {
     const d = getDerived();
-    const code = summary.referralCode || '';
+    const code = summary.referralCode || currentUserId || '';
     const link = `${REGISTER_URL}?ref=${encodeURIComponent(code)}`;
+    const shareText = encodeURIComponent('Join me on RND Staking: ' + link);
 
-    // Sidebar
     const name = summary.name || 'User';
-    const username = String(summary.username || code || 'USER');
     if ($('sidebarName')) $('sidebarName').textContent = name;
-    if ($('sidebarUserId')) $('sidebarUserId').textContent = 'ID: ' + username.substring(0, 20) + (username.length > 20 ? '...' : '');
-    if ($('sidebarAvatar')) $('sidebarAvatar').textContent = name.charAt(0).toUpperCase();
+    if ($('sidebarUserId')) $('sidebarUserId').textContent = 'ID: ' + currentUserId;
+    if ($('sidebarAvatar')) $('sidebarAvatar').textContent = (String(name).trim().charAt(0) || 'U').toUpperCase();
     if ($('referralBadge')) $('referralBadge').textContent = d.counts[1];
 
-    const earnBox = (l) => `
-        <div class="col-md-2 col-6">
-            <div class="earnings-box" style="border-color:${COLORS[l]}33;">
-                <span class="label">👥 Level ${l}</span>
-                <span class="value" style="font-size:1rem;color:${COLORS[l]};">${d.counts[l]}</span>
-                <span class="label" style="font-size:0.65rem;color:${COLORS[l]};">$${money(d.earns[l])}</span>
-            </div>
-        </div>`;
-
     $('refSummary').innerHTML = `
-        <div class="row g-4">
-            <div class="col-12">
-                <div class="stats-grid">
-                    <div class="stat-item">
-                        <div class="number">${d.totalReferrals}</div>
-                        <div class="label">Total Referrals</div>
-                        <div class="earnings">💰 $${money(d.totalEarn)} Earned</div>
-                    </div>
-                    <div class="stat-item">
-                        <div class="number">${d.downline}</div>
-                        <div class="label">Total Downline</div>
-                        <div class="earnings">💰 $${money(d.downlineEarn)} Earned</div>
-                    </div>
-                </div>
-            </div>
+      <section class="ref-hero">
+        <div class="ref-hero-main">
+          <div class="ref-hero-label">Your referral link</div>
+          <div class="ref-link-box">
+            <code title="${esc(link)}">${esc(link)}</code>
+            <button class="copy-btn" data-copy="${esc(link)}"><i class="bi bi-clipboard"></i> Copy</button>
+          </div>
+          <div class="ref-hero-row">
+            <span class="ref-code">Code: <b>${esc(code)}</b> <button class="mini-btn" data-copy="${esc(code)}">Copy</button></span>
+          </div>
+          <div class="share-row">
+            <a href="https://wa.me/?text=${shareText}" target="_blank" rel="noopener"><i class="bi bi-whatsapp"></i>WhatsApp</a>
+            <a href="https://t.me/share/url?url=${encodeURIComponent(link)}" target="_blank" rel="noopener"><i class="bi bi-telegram"></i>Telegram</a>
+            <button type="button" data-action="share" data-link="${esc(link)}"><i class="bi bi-share"></i>Share</button>
+          </div>
+        </div>
+        <div class="ref-hero-stats">
+          <div class="rs"><div class="n">${d.totalReferrals}</div><div class="l">Total team</div></div>
+          <div class="rs"><div class="n">${d.counts[1]}</div><div class="l">Direct (L1)</div></div>
+          <div class="rs gold"><div class="n">$${money(d.totalEarn)}</div><div class="l">Total earned</div></div>
+          <div class="rs"><div class="n">$${money(summary.referralWallet)}</div><div class="l">Referral Wallet</div></div>
+        </div>
+      </section>
 
-            <div class="col-md-6">
-                <div class="card-glass">
-                    <div class="card-title"><i class="bi bi-link-45deg"></i>Your Referral Link</div>
-                    <div class="referral-box">
-                        <code>${esc(link)}</code>
-                        <button class="copy-btn" data-copy="${esc(link)}"><i class="bi bi-clipboard me-1"></i>Copy</button>
-                    </div>
-                    <div class="mt-2">
-                        <small class="text-muted"><i class="bi bi-info-circle me-1"></i> Referral Code:
-                            <strong style="color:#2ecc71;">${esc(code)}</strong></small>
-                        <button class="ref-icon-btn ms-2" data-copy="${esc(code)}" style="padding:2px 8px;font-size:.7rem;">Copy code</button>
-                    </div>
-                    <div class="mt-2">
-                        <small class="text-muted"><i class="bi bi-wallet2 me-1"></i> Referral Wallet:
-                            <strong style="color:#fbbf24;">${money(summary.referralWallet)} USDT</strong></small>
-                    </div>
-                </div>
-            </div>
-
-            <div class="col-md-6">
-                <div class="card-glass">
-                    <div class="card-title"><i class="bi bi-diagram-3"></i>Commission Structure</div>
-                    <div class="row g-2">
-                        ${LEVELS.map(l => `<div class="col-6"><small>Level ${l} (${RATES[l] * 100}%)</small></div>`).join('')}
-                        <div class="col-6"><strong class="text-success">Total 16%</strong></div>
-                    </div>
-                    <div class="mt-3 pt-2 border-top border-secondary">
-                        <div class="d-flex justify-content-between">
-                            <span class="text-muted">Total Referral Earnings</span>
-                            <span class="text-success fw-bold">$${money(d.totalEarn)}</span>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <div class="col-12">
-                <div class="card-glass">
-                    <div class="card-title"><i class="bi bi-cash-stack text-success me-2"></i>5 Level Referral Earnings</div>
-                    <div class="row g-3">
-                        ${LEVELS.map(earnBox).join('')}
-                        <div class="col-md-2 col-6">
-                            <div class="earnings-box" style="border-color:rgba(46,204,113,0.3);background:rgba(46,204,113,0.05);">
-                                <span class="label">🏆 Total</span>
-                                <span class="value" style="font-size:1.2rem;color:#2ecc71;">$${money(d.totalEarn)}</span>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>`;
+      <section class="section">
+        <div class="section-head"><h2><i class="bi bi-diagram-3"></i>5-Level Earnings</h2><span class="text-muted" style="font-size:.82rem">8% + 4% + 2% + 1% + 1% = 16%</span></div>
+        <div class="lvl-grid">
+          ${LEVELS.map(l => `
+            <div class="lvl-card" style="--c:${COLORS[l]}">
+              <div class="lvl-top"><span class="lvl-name">Level ${l}</span><span class="lvl-rate">${RATES[l] * 100}%</span></div>
+              <div class="lvl-earn">$${money(d.earns[l])}</div>
+              <div class="lvl-count"><i class="bi bi-people"></i>${d.counts[l]} member${d.counts[l] === 1 ? '' : 's'}</div>
+            </div>`).join('')}
+        </div>
+      </section>`;
 }
 
 function renderMembers() {
@@ -465,68 +469,53 @@ function renderMembers() {
     const color = COLORS[activeLevel];
 
     const tabs = LEVELS.map(l => `
-        <button class="lvl-tab ${l === activeLevel ? 'active' : ''}" data-level="${l}">
-            Level ${l}<span class="cnt">(${d.counts[l]})</span>
+        <button class="lvl-tab ${l === activeLevel ? 'active' : ''}" data-level="${l}" style="--c:${COLORS[l]}" role="tab" aria-selected="${l === activeLevel}">
+            L${l}<span class="cnt">${d.counts[l]}</span>
         </button>`).join('');
 
     let body;
     if (st.status === 'loading' || st.status === 'idle') {
         body = `<div class="py-2"><div class="skel"></div><div class="skel"></div><div class="skel" style="width:70%"></div></div>`;
     } else if (st.status === 'error') {
-        body = `<div class="ref-center">
-                    <i class="bi bi-cloud-slash fs-2 d-block mb-2"></i>
-                    <p>Unable to load members right now.</p>
-                    <button class="ref-icon-btn" data-action="retry">Try Again</button>
-                </div>`;
+        body = `<div class="ref-center"><i class="bi bi-cloud-slash"></i><p>Unable to load members right now.</p>
+                <button class="btn-outline-custom" data-action="retry">Try Again</button></div>`;
     } else if (st.data.length === 0) {
-        body = `<div class="ref-center">
-                    <i class="bi bi-people fs-1 d-block mb-2"></i>
-                    <p>${activeLevel === 1 ? 'No referrals yet. Share your referral link to earn!' : `No Level ${activeLevel} members yet.`}</p>
-                </div>`;
+        body = `<div class="ref-center"><i class="bi bi-people"></i>
+                <p>${activeLevel === 1 ? 'No referrals yet. Share your referral link to start earning!' : `No Level ${activeLevel} members yet.`}</p></div>`;
     } else {
         const shown = st.data.slice(0, st.visible);
         const remaining = st.data.length - shown.length;
         const maskEmailNow = MASK_DOWNLINE_EMAIL && activeLevel > 1;
         body = `
-            <div class="level-members-table">
-                <table class="table table-custom">
-                    <thead><tr>
-                        <th>#</th><th>Name</th><th>Email</th><th>User ID</th><th>Stake</th><th>Commission</th><th>Joined</th>
-                    </tr></thead>
-                    <tbody>
-                        ${shown.map((r, i) => `
-                            <tr>
-                                <td>${i + 1}</td>
-                                <td>${esc(r.name || 'N/A')}</td>
-                                <td>${esc(maskEmailNow ? maskEmail(r.email) : (r.email || 'N/A'))}</td>
-                                <td style="font-size:0.7rem;color:#a0b8d0;" title="${esc(r.uid)}">${esc(r.uid.substring(0, 12))}...</td>
-                                <td>$${money(r.totalStake)}</td>
-                                <td style="color:${color};">$${money(getLevelCommission(r.totalStake, activeLevel))}</td>
-                                <td style="font-size:0.7rem;color:#556688;">${formatDate(r.createdAt)}</td>
-                            </tr>`).join('')}
-                    </tbody>
-                </table>
-            </div>
-            ${remaining > 0 ? `
-                <div class="text-center mt-3">
-                    <button class="load-more-btn" data-action="more-members">
-                        <i class="bi bi-plus-circle me-1"></i> Load More (${remaining} remaining)
-                    </button>
-                </div>` : ''}`;
+          <div class="member-list">
+            ${shown.map((r, i) => `
+              <div class="member">
+                <div class="m-avatar" style="--c:${color}">${esc((r.name || '?').trim().charAt(0).toUpperCase() || '?')}</div>
+                <div class="m-main">
+                  <div class="m-name">${esc(r.name || 'N/A')}</div>
+                  <div class="m-sub">${esc(maskEmailNow ? maskEmail(r.email) : (r.email || 'N/A'))}</div>
+                  <div class="m-id" title="${esc(r.uid)}">ID: ${esc(r.uid)}</div>
+                </div>
+                <div class="m-stats">
+                  <div class="m-stake">$${money(r.totalStake)}<small>stake</small></div>
+                  <div class="m-comm" style="color:${color}">≈ $${money(getLevelCommission(r.totalStake, activeLevel))}<small>est. commission</small></div>
+                  <div class="m-date">${formatDate(r.createdAt)}</div>
+                </div>
+              </div>`).join('')}
+          </div>
+          ${remaining > 0 ? `<div class="center-row"><button class="btn-outline-custom" data-action="more-members"><i class="bi bi-plus-circle"></i> Load More (${remaining} remaining)</button></div>` : ''}`;
     }
 
     host.innerHTML = `
-        <div class="card-glass">
-            <div class="ref-toolbar">
-                <div class="card-title mb-0"><i class="bi bi-list-ul text-success me-2"></i>Your Team
-                    <span class="level-badge">${RATES[activeLevel] * 100}%</span></div>
-                <button class="ref-icon-btn" data-action="refresh" ${st.status === 'loading' ? 'disabled' : ''}>
-                    <i class="bi bi-arrow-clockwise me-1"></i>Refresh
-                </button>
-            </div>
-            <div class="lvl-tabs" role="tablist">${tabs}</div>
-            ${body}
-        </div>`;
+      <div class="card-glass">
+        <div class="section-head">
+          <h2><i class="bi bi-people"></i>Your Team <span class="rate-pill" style="--c:${color}">Level ${activeLevel} • ${RATES[activeLevel] * 100}%</span></h2>
+          <button class="btn-outline-custom btn-sm" data-action="refresh" ${st.status === 'loading' ? 'disabled' : ''}><i class="bi bi-arrow-clockwise"></i> Refresh</button>
+        </div>
+        <div class="lvl-tabs" role="tablist">${tabs}</div>
+        ${body}
+        <p class="hint"><i class="bi bi-info-circle"></i> "Est. commission" = member's total stake × level rate. Your real earnings are in Commission History below.</p>
+      </div>`;
 }
 
 function renderHistory() {
@@ -537,39 +526,31 @@ function renderHistory() {
     if (!history.loaded && history.loading) {
         body = `<div class="py-2"><div class="skel"></div><div class="skel"></div><div class="skel" style="width:60%"></div></div>`;
     } else if (history.items.length === 0) {
-        body = `<div class="text-center text-muted py-4">
-                    <i class="bi bi-inbox fs-1 d-block mb-2"></i><p>No commission history yet.</p>
-                </div>`;
+        body = `<div class="ref-center"><i class="bi bi-inbox"></i><p>No commission history yet.</p></div>`;
     } else {
         body = `
-            <div class="history-scroll">
-                ${history.items.map(item => `
-                    <div class="commission-history-item">
-                        <div>
-                            <span class="level-tag">Level ${esc(item.level || 1)}</span>
-                            <span class="user">${esc(item.fromUser || 'Unknown')}</span>
-                            ${item.packageId ? `<span class="text-muted" style="font-size:0.6rem;">(${esc(String(item.packageId).substring(0, 8))})</span>` : ''}
-                        </div>
-                        <div>
-                            <span class="amount">+$${money(item.amount)}</span>
-                            <span class="text-muted" style="font-size:0.6rem;">(${esc(num(item.percent))}%)</span>
-                            <div class="date">${formatDate(item.date || item.timestamp)}</div>
-                        </div>
-                    </div>`).join('')}
-            </div>
-            ${history.hasMore ? `
-                <div class="text-center mt-3">
-                    <button class="load-more-btn" data-action="more-history" ${history.loading ? 'disabled' : ''}>
-                        <i class="bi bi-plus-circle me-1"></i> ${history.loading ? 'Loading...' : 'Load More'}
-                    </button>
-                </div>` : ''}`;
+          <div class="hist-list">
+            ${history.items.map(item => {
+                const lvl = num(item.level) || 1;
+                return `
+                <div class="hist-item">
+                  <span class="hist-lvl" style="--c:${COLORS[lvl] || COLORS[1]}">L${esc(lvl)}</span>
+                  <div class="hist-main">
+                    <div class="hist-user">${esc(item.fromUser || 'Unknown')}</div>
+                    <div class="hist-date">${formatDate(item.timestamp || item.date)}${item.packageId ? ` • ${esc(String(item.packageId).substring(0, 14))}` : ''}</div>
+                  </div>
+                  <div class="hist-amt">+$${money(item.amount)}<small>${esc(num(item.percent))}%</small></div>
+                </div>`;
+            }).join('')}
+          </div>
+          ${history.hasMore ? `<div class="center-row"><button class="btn-outline-custom" data-action="more-history" ${history.loading ? 'disabled' : ''}><i class="bi bi-plus-circle"></i> ${history.loading ? 'Loading...' : 'Load More'}</button></div>` : ''}`;
     }
 
     host.innerHTML = `
-        <div class="card-glass">
-            <div class="card-title"><i class="bi bi-clock-history text-success me-2"></i>Commission History</div>
-            ${body}
-        </div>`;
+      <div class="card-glass">
+        <div class="section-head"><h2><i class="bi bi-clock-history"></i>Commission History</h2></div>
+        ${body}
+      </div>`;
 }
 
 // ============================================================
@@ -585,11 +566,11 @@ function onSummaryChanged() {
 
     if (!summary.referralCode && !summary.name) {
         $('referralContent').innerHTML = `
-            <div class="text-center py-5">
-                <i class="bi bi-exclamation-triangle text-warning fs-1 d-block mb-3"></i>
+            <div class="state-box">
+                <i class="bi bi-exclamation-triangle" style="color:var(--rnd-gold)"></i>
                 <h4>Profile Not Found</h4>
-                <p class="text-muted">Please complete your profile first.</p>
-                <a href="dashboard.html" class="btn btn-primary-custom mt-3">Go to Dashboard</a>
+                <p>Please open your dashboard first.</p>
+                <a href="dashboard.html" class="btn-primary-custom">Go to Dashboard</a>
             </div>`;
         shellBuilt = false;
         return;
@@ -629,11 +610,11 @@ function startSummaryListeners(uid) {
 function showLoadError() {
     if (shellBuilt) return;
     $('referralContent').innerHTML = `
-        <div class="text-center py-5">
-            <i class="bi bi-exclamation-triangle text-danger fs-1 d-block mb-3"></i>
+        <div class="state-box">
+            <i class="bi bi-exclamation-triangle" style="color:var(--rnd-red)"></i>
             <h4>Unable to Load Referrals</h4>
-            <p class="text-muted">Please try again later.</p>
-            <button class="btn btn-primary-custom mt-3" onclick="location.reload()">Refresh</button>
+            <p>Please try again later.</p>
+            <button class="btn-primary-custom" onclick="location.reload()"><i class="bi bi-arrow-clockwise"></i> Refresh</button>
         </div>`;
 }
 
@@ -652,12 +633,20 @@ function setupEvents() {
     $('referralContent').addEventListener('click', async (e) => {
         const copyBtn = e.target.closest('[data-copy]');
         if (copyBtn) {
-            try {
-                await navigator.clipboard.writeText(copyBtn.dataset.copy);
+            const text = copyBtn.dataset.copy;
+            let ok = false;
+            try { await navigator.clipboard.writeText(text); ok = true; } catch {
+                try {
+                    const ta = document.createElement('textarea');
+                    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+                    document.body.appendChild(ta); ta.select(); ok = document.execCommand('copy'); ta.remove();
+                } catch { ok = false; }
+            }
+            if (ok) {
                 const old = copyBtn.innerHTML;
-                copyBtn.innerHTML = '<i class="bi bi-check-circle me-1"></i>Copied!';
+                copyBtn.innerHTML = '<i class="bi bi-check-circle"></i> Copied!';
                 setTimeout(() => { copyBtn.innerHTML = old; }, 2000);
-            } catch {
+            } else {
                 showToast('Copy failed. Please copy manually.', 'error');
             }
             return;
@@ -669,6 +658,12 @@ function setupEvents() {
         const actionEl = e.target.closest('[data-action]');
         if (!actionEl) return;
         switch (actionEl.dataset.action) {
+            case 'share': {
+                const link = actionEl.dataset.link;
+                if (navigator.share) { try { await navigator.share({ title: 'RND Staking', url: link }); } catch { /* cancelled */ } }
+                else { try { await navigator.clipboard.writeText(link); showToast('Referral link copied!'); } catch { showToast('Copy failed.', 'error'); } }
+                break;
+            }
             case 'more-members':
                 levels[activeLevel].visible += MEMBERS_PAGE;
                 renderMembers();
@@ -712,6 +707,16 @@ function start(user) {
 setupSidebar();
 setupEvents();
 
+// Connection indicator in the top bar
+onValue(ref(db, '.info/connected'), (snap) => {
+    const el = $('liveIndicator');
+    if (!el) return;
+    const online = snap.val() === true;
+    el.classList.toggle('offline', !online);
+    const t = el.querySelector('.live-text');
+    if (t) t.textContent = online ? 'Live' : 'Offline';
+});
+
 onAuthStateChanged(auth, (user) => {
     if (!user) {
         cleanup();
@@ -726,4 +731,4 @@ onAuthStateChanged(auth, (user) => {
     }
 });
 
-window.addEventListener('beforeunload', cleanup);
+window.addEventListener('pagehide', cleanup);
