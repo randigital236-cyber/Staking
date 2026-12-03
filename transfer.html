@@ -1,533 +1,215 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Transfer - RND Staking</title>
-    
-    <!-- Bootstrap & Icons -->
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.0/font/bootstrap-icons.css" rel="stylesheet">
-    
-    <!-- Google Fonts (For the Design) -->
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    
-    <!-- CSS File -->
-    <link rel="stylesheet" href="transfer.css">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#060a14">
+  <title>Send Money - RND Staking</title>
 
-    <!-- Firebase Import Map -->
-    <script type="importmap">
-    {
-      "imports": {
-        "firebase/app": "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js",
-        "firebase/auth": "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js",
-        "firebase/database": "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js",
-        "firebase/functions": "https://www.gstatic.com/firebasejs/10.12.0/firebase-functions.js"
-      }
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2322c55e'/%3E%3Cpath d='M22 46V18h12c6 0 10 3.6 10 9 0 4-2.2 6.8-5.8 8L45 46h-7.4l-5.6-10H29v10zm7-16h4.6c2.4 0 3.9-1.2 3.9-3.2s-1.5-3.2-3.9-3.2H29z' fill='%23061a10'/%3E%3C/svg%3E">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+
+  <!-- Shared app shell + page styles -->
+  <link rel="stylesheet" href="dashboard.css?v=20261203">
+  <link rel="stylesheet" href="transfer.css?v=20261203">
+
+  <script type="importmap">
+  {
+    "imports": {
+      "firebase/app": "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js",
+      "firebase/auth": "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js",
+      "firebase/database": "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js"
     }
-    </script>
+  }
+  </script>
 </head>
-<body class="loading">
+<body class="app-body">
 
-<!-- ============================================ -->
-<!-- PAGE LOADING PROGRESS BAR -->
-<!-- ============================================ -->
-<div id="pageLoader">
-    <div class="loader-brand">
-        <div class="loader-brand-icon">
-            <i class="bi bi-arrow-left-right"></i>
-        </div>
-        <div class="loader-brand-text">RND Staking</div>
-    </div>
-    <div class="loader-progress-wrap">
-        <div class="loader-progress-bar" id="loaderProgressBar"></div>
-    </div>
-    <div class="loader-status" id="loaderStatus">Starting...</div>
-</div>
+<div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
 
-<div class="toast-container" id="toastContainer"></div>
-
-<!-- ============================================ -->
-<!-- SIDEBAR (Dashboard Style) -->
-<!-- ============================================ -->
+<!-- ====== SIDEBAR (same on every page) ====== -->
 <div class="sidebar-overlay" id="sidebarOverlay"></div>
-<aside class="sidebar-panel" id="sidebarPanel">
-    <div class="sidebar-header">
-        <h5><i class="bi bi-grid-1x2-fill"></i> Menu</h5>
-        <button class="sidebar-close" id="sidebarClose"><i class="bi bi-x-lg"></i></button>
+<aside class="sidebar-panel" id="sidebarPanel" aria-label="Main menu">
+  <div class="sidebar-header">
+    <a class="brand" href="dashboard.html"><span class="brand-mark" aria-hidden="true">R</span><span>RND Staking</span></a>
+    <button class="sidebar-close" id="sidebarClose" type="button" aria-label="Close menu"><i class="bi bi-x-lg"></i></button>
+  </div>
+  <div class="user-profile-sidebar">
+    <div class="avatar" id="sidebarAvatar">U</div>
+    <div class="user-meta">
+      <div class="user-name" id="sidebarName">User</div>
+      <div class="user-id" id="sidebarUserId">ID: ---</div>
     </div>
-
-    <div class="user-profile-sidebar">
-        <div class="d-flex align-items-center gap-3">
-            <div class="avatar" id="sidebarAvatar">U</div>
-            <div style="min-width:0;flex:1;">
-                <div class="user-name" id="sidebarName">User</div>
-                <div class="user-id" id="sidebarUserId">ID: ---</div>
-            </div>
-        </div>
-    </div>
-
-    <a href="dashboard.html" class="nav-item active">
-        <i class="bi bi-speedometer2"></i>
-        <span>Dashboard</span>
-    </a>
-
-    <a href="deposit.html" class="nav-item">
-        <i class="bi bi-arrow-down-circle"></i>
-        <span>Deposit</span>
-    </a>
-
-    <a href="withdrawal.html" class="nav-item">
-        <i class="bi bi-arrow-up-circle"></i>
-        <span>Withdraw</span>
-    </a>
-
-    <a href="buy-package.html" class="nav-item">
-        <i class="bi bi-box-seam"></i>
-        <span>Buy Package</span>
-    </a>
-
-    <a href="referrals.html" class="nav-item">
-        <i class="bi bi-people"></i>
-        <span>Referrals</span>
-        <span class="badge" id="referralBadge">0</span>
-    </a>
-
-    <a href="swap.html" class="nav-item">
-        <i class="bi bi-arrow-left-right"></i>
-        <span>Swap RND</span>
-    </a>
-
-    <a href="transfer.html" class="nav-item">
-        <i class="bi bi-arrow-left-right"></i>
-        <span>Send Money</span>
-    </a>
-
-    <a href="rank-reward.html" class="nav-item">
-        <i class="bi bi-trophy"></i>
-        <span>Rank Reward</span>
-    </a>
-
-    <a href="direct-offer.html" class="nav-item direct-offer-nav" id="directOfferNav">
-        <i class="bi bi-gift"></i>
-        <span>Direct Offer</span>
-    </a>
-
-    <a href="transactions.html" class="nav-item">
-        <i class="bi bi-receipt"></i>
-        <span>Transactions</span>
-    </a>
-
-    <a href="invoice.html" class="nav-item">
-        <i class="bi bi-file-text"></i>
-        <span>Invoice</span>
-    </a>
-
-    <a href="profile.html" class="nav-item">
-        <i class="bi bi-person"></i>
-        <span>Profile</span>
-    </a>
-    <a href="#" onclick="window.open('support.html', '_blank'); return false;" class="nav-item">
-        <i class="bi bi-headset"></i>
-        <span>Support Center</span>
-    </a>
-
-    <div class="sidebar-footer">
-        <a href="#" class="nav-item" id="logoutBtnSidebar">
-            <i class="bi bi-box-arrow-right"></i>
-            <span>Logout</span>
-        </a>
-    </div>
+  </div>
+  <nav class="sidebar-nav">
+    <div class="nav-section">Overview</div>
+    <a href="dashboard.html" class="nav-item"><i class="bi bi-grid-1x2"></i><span>Dashboard</span></a>
+    <a href="transactions.html" class="nav-item"><i class="bi bi-receipt"></i><span>Transactions</span></a>
+    <div class="nav-section">Wallet</div>
+    <a href="deposit.html" class="nav-item"><i class="bi bi-arrow-down-circle"></i><span>Deposit</span></a>
+    <a href="withdrawal.html" class="nav-item"><i class="bi bi-arrow-up-circle"></i><span>Withdraw</span></a>
+    <a href="swap.html" class="nav-item"><i class="bi bi-arrow-repeat"></i><span>Swap RND</span></a>
+    <a href="transfer.html" class="nav-item active" aria-current="page"><i class="bi bi-send"></i><span>Send Money</span></a>
+    <div class="nav-section">Staking</div>
+    <a href="buy-package.html" class="nav-item"><i class="bi bi-box-seam"></i><span>Buy Package</span></a>
+    <a href="invoice.html" class="nav-item"><i class="bi bi-file-earmark-text"></i><span>Invoice</span></a>
+    <div class="nav-section">Network</div>
+    <a href="referrals.html" class="nav-item"><i class="bi bi-people"></i><span>Referrals</span><span class="badge" id="referralBadge">0</span></a>
+    <a href="rank-reward.html" class="nav-item"><i class="bi bi-trophy"></i><span>Rank Reward</span></a>
+    <a href="direct-offer.html" class="nav-item direct-offer-nav"><i class="bi bi-gift"></i><span>Direct Offer</span></a>
+    <div class="nav-section">Account</div>
+    <a href="profile.html" class="nav-item"><i class="bi bi-person"></i><span>Profile</span></a>
+    <a href="support.html" class="nav-item" target="_blank" rel="noopener"><i class="bi bi-headset"></i><span>Support Center</span></a>
+  </nav>
+  <div class="sidebar-footer">
+    <a href="#" class="nav-item nav-logout" id="logoutBtnSidebar"><i class="bi bi-box-arrow-right"></i><span>Logout</span></a>
+  </div>
 </aside>
 
-<!-- ============================================ -->
-<!-- TOP BAR -->
-<!-- ============================================ -->
-<div class="top-bar">
-    <div class="top-bar-title">
-        <i class="bi bi-arrow-left-right"></i>
-        Send Money
+
+<div class="app-main">
+  <header class="topbar">
+    <button class="sidebar-toggle" id="sidebarToggle" type="button" aria-label="Open menu" aria-controls="sidebarPanel" aria-expanded="false"><i class="bi bi-list"></i></button>
+    <div class="topbar-title">
+      <h1>Send Money</h1>
+      <span class="topbar-sub">Instant transfer to another RND Staking user</span>
     </div>
-    <button class="menu-toggle-btn" id="menuToggleBtn" title="Menu">
-        <i class="bi bi-list"></i>
-    </button>
-</div>
-
-<!-- ============================================ -->
-<!-- MAIN CONTENT -->
-<!-- ============================================ -->
-<div class="page-wrapper">
-
-    <div class="page-header">
-        <div>
-            <h1>
-                <i class="bi bi-send"></i> Send Money
-            </h1>
-            <p>Instantly transfer USDT or RND to any user on the platform.</p>
-        </div>
-        <span class="secure-badge">
-            <i class="bi bi-shield-check"></i> Secure Transfer
-        </span>
+    <div class="topbar-actions">
+      <span class="live-indicator" id="liveIndicator"><span class="pulse"></span><span class="live-text">Live</span></span>
     </div>
+  </header>
 
-    <!-- WALLET CARDS -->
-    <div class="wallet-grid">
-        <div class="wallet-card-new deposit">
-            <div class="wallet-icon-new deposit">
-                <i class="bi bi-wallet2"></i>
-            </div>
-            <div class="wallet-amount deposit" id="balanceDeposit">$0.00</div>
-            <div class="wallet-label-new">Deposit Wallet</div>
-            <div class="wallet-sub-new">USDT Balance</div>
-        </div>
+  <main class="dashboard-container">
+    <!-- Balances (IDs used by transfer.js) -->
+    <section class="tf-wallets">
+      <div class="tf-wallet deposit"><div class="wi"><i class="bi bi-wallet2"></i></div><div><div class="wl">Deposit Wallet</div><div class="wv" id="balanceDeposit">$0.00</div></div></div>
+      <div class="tf-wallet referral"><div class="wi"><i class="bi bi-people"></i></div><div><div class="wl">Referral Wallet</div><div class="wv" id="balanceReferral">$0.00</div></div></div>
+      <div class="tf-wallet rnd"><div class="wi"><i class="bi bi-coin"></i></div><div><div class="wl">RND Wallet</div><div class="wv" id="balanceRND">0.0000 RND</div></div></div>
+    </section>
 
-        <div class="wallet-card-new referral">
-            <div class="wallet-icon-new referral">
-                <i class="bi bi-coin"></i>
-            </div>
-            <div class="wallet-amount referral" id="balanceReferral">$0.00</div>
-            <div class="wallet-label-new">💰 Referral Wallet</div>
-            <div class="wallet-sub-new">USDT Balance</div>
-        </div>
+    <section class="section tf-layout">
+      <div class="card-glass">
+        <div class="section-head"><h2><i class="bi bi-send"></i>Send Money</h2><span class="secure-pill"><i class="bi bi-shield-lock"></i>Password protected</span></div>
+        <form id="transferForm" autocomplete="off" novalidate>
+          <label class="form-label" for="recipientInput">Recipient User ID <span class="required">*</span></label>
+          <div class="input-ico"><i class="bi bi-person"></i>
+            <input type="text" id="recipientInput" class="form-control-custom" placeholder="Paste the recipient's User ID" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64" required>
+          </div>
+          <span class="form-hint">Use the User ID for the safest transfer (username or referral code also work).</span>
 
-        <div class="wallet-card-new rnd">
-            <div class="wallet-icon-new rnd">
-                <i class="bi bi-database"></i>
-            </div>
-            <div class="wallet-amount rnd" id="balanceRND">0.0000</div>
-            <div class="wallet-label-new">RND Wallet</div>
-            <div class="wallet-sub-new">RND Balance</div>
-        </div>
-    </div>
+          <label class="form-label" for="walletSelect" style="margin-top:16px">Wallet <span class="required">*</span></label>
+          <select id="walletSelect" class="form-control-custom tf-select">
+            <option value="depositWallet">💰 Deposit Wallet (USDT)</option>
+            <option value="referralWallet">💳 Referral Wallet (USDT)</option>
+            <option value="rndWallet">📊 RND Wallet (RND)</option>
+          </select>
+          <span class="form-hint">The money arrives in the same wallet of the recipient.</span>
 
-    <!-- FORM CARD -->
-    <div class="form-card">
-        <div class="card-title-new">
-            <i class="bi bi-send" style="color: #2ecc71;"></i> Transfer Details
-        </div>
+          <label class="form-label" for="amountInput" style="margin-top:16px">Amount <span class="required">*</span></label>
+          <div class="amount-wrap">
+            <input type="number" id="amountInput" class="form-control-custom amount-input" placeholder="0.00" step="0.01" min="0.01" inputmode="decimal" required>
+            <button type="button" class="max-btn" onclick="setMaxAmount()">MAX</button>
+          </div>
+          <div class="available-line"><span>Available</span><strong id="availableText">0.00 USDT</strong></div>
 
-        <form id="transferForm">
-            <div style="margin-bottom: 20px;">
-                <label class="form-label-custom">
-                    Recipient (User ID / Username / Referral Code)
-                </label>
-                <input type="text" id="recipientInput" class="form-control-custom" 
-                       placeholder="Please paste the user ID" required autocomplete="off">
-            </div>
-
-            <div style="margin-bottom: 20px;">
-                <label class="form-label-custom">Wallet</label>
-                <select id="walletSelect" class="form-control-custom">
-                    <option value="depositWallet">💰 Deposit Wallet (USDT)</option>
-                    <option value="referralWallet">💳 Referral Wallet (USDT)</option>
-                    <option value="rndWallet">📊 RND Wallet (RND)</option>
-                </select>
-            </div>
-
-            <div style="margin-bottom: 20px;">
-                <label class="form-label-custom">Amount</label>
-                <input type="number" id="amountInput" class="form-control-custom" 
-                       placeholder="0.00" min="0.01" step="0.01" required>
-                <div style="margin-top: 10px; display: flex; justify-content: space-between; align-items: center; font-size: 0.8rem;">
-                    <span style="color: #64748b;">
-                        Available: <strong id="availableText" style="color: #2ecc71;">0</strong>
-                    </span>
-                    <button type="button" class="max-btn" onclick="setMaxAmount()">
-                        <i class="bi bi-lightning-charge-fill"></i> Send Max
-                    </button>
-                </div>
-            </div>
-
-            <button type="submit" id="sendBtn" class="btn-send">
-                <i class="bi bi-send-fill"></i> Send Money
-            </button>
+          <button type="submit" class="btn-send btn-primary-custom" id="sendBtn"><i class="bi bi-send me-2"></i> Send Money</button>
         </form>
+      </div>
 
-        <div class="info-box">
-            <i class="bi bi-shield-check"></i>
-            <div>
-                <strong>सुरक्षा सूचना:</strong> हर transfer पर password पूछा जाएगा। अगर पहली बार transfer कर रहे हैं तो password set करना होगा।
-            </div>
+      <div class="tf-side">
+        <div class="card-glass">
+          <div class="section-head"><h2><i class="bi bi-person-badge"></i>Receive money</h2></div>
+          <p class="text-muted" style="font-size:.84rem">Share your User ID so others can send you money.</p>
+          <div class="myid-box"><code id="myUserId">—</code><button type="button" class="copy-btn" id="copyMyIdBtn"><i class="bi bi-clipboard"></i> Copy</button></div>
         </div>
-    </div>
+        <div class="card-glass">
+          <div class="section-head"><h2><i class="bi bi-clock-history"></i>Recent Transfers</h2><a href="transactions.html">All</a></div>
+          <div id="recentTransfers"><div class="empty"><span class="spinner-border spinner-border-sm"></span> Loading...</div></div>
+        </div>
+        <div class="card-glass tf-rules">
+          <ul>
+            <li><i class="bi bi-check2-circle"></i>Transfers are instant and cannot be reversed. Check the User ID carefully.</li>
+            <li><i class="bi bi-check2-circle"></i>Your balance and the recipient's balance change together in one step.</li>
+            <li><i class="bi bi-check2-circle"></i>5 wrong passwords lock transfers for 10 minutes.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </main>
 
-    <!-- RECENT TRANSFERS -->
-    <div class="form-card">
-        <div class="card-title-new">
-            <i class="bi bi-clock-history" style="color: #60a5fa;"></i> Recent Transfers
-        </div>
-        <div class="recent-transfers" id="recentTransfers">
-            <div style="text-align: center; color: #64748b; padding: 20px; font-size: 0.85rem;">
-                Loading...
-            </div>
-        </div>
-    </div>
-
+  <footer class="app-footer">
+    <span>&copy; <span class="js-year">2026</span> Ran Digital (RND) • staking.randigital.in</span>
+    <a href="support.html" target="_blank" rel="noopener">Support</a>
+  </footer>
 </div>
 
-<!-- ============================================ -->
-<!-- MODALS -->
-<!-- ============================================ -->
+<!-- ====== MOBILE BOTTOM NAV ====== -->
+<nav class="bottom-nav" aria-label="Quick navigation">
+  <a href="dashboard.html"><i class="bi bi-grid-1x2"></i><span>Home</span></a>
+  <a href="deposit.html"><i class="bi bi-arrow-down-circle"></i><span>Deposit</span></a>
+  <a href="buy-package.html" class="bn-main"><i class="bi bi-box-seam"></i><span>Buy</span></a>
+  <a href="swap.html"><i class="bi bi-arrow-repeat"></i><span>Swap</span></a>
+  <button type="button" id="bottomMenuBtn" aria-label="Open menu"><i class="bi bi-list"></i><span>Menu</span></button>
+</nav>
 
-<div class="modal-overlay" id="setupModal">
-    <div class="modal-box">
-        <div class="modal-icon"><i class="bi bi-shield-lock"></i></div>
-        <div class="modal-title">Set Transfer Password</div>
-        <div class="modal-subtitle">
-            पहली बार Transfer करने से पहले एक password सेट करें।
-        </div>
-        <div class="modal-info">
-            <i class="bi bi-info-circle me-1"></i>
-            Password को hash करके safe तरीके से save किया जाएगा।
-        </div>
-        <div class="password-wrapper">
-            <input type="password" id="setupPassword" class="modal-input" placeholder="Password (min 6 characters)" autocomplete="new-password">
-            <button type="button" class="password-eye" onclick="togglePassword('setupPassword', this)">
-                <i class="bi bi-eye"></i>
-            </button>
-        </div>
-        <div class="password-wrapper">
-            <input type="password" id="setupPasswordConfirm" class="modal-input" placeholder="Confirm Password" autocomplete="new-password">
-            <button type="button" class="password-eye" onclick="togglePassword('setupPasswordConfirm', this)">
-                <i class="bi bi-eye"></i>
-            </button>
-        </div>
-        <button class="modal-btn" id="setupBtn">
-            <i class="bi bi-check-circle me-2"></i>Set Password
-        </button>
-        <div class="modal-error" id="setupError"></div>
-    </div>
+
+<!-- ====== SET TRANSFER PASSWORD ====== -->
+<div class="tf-modal" id="setupModal" role="dialog" aria-modal="true" aria-labelledby="setupTitle">
+  <div class="tf-modal-box">
+    <div class="tf-modal-head"><h3 id="setupTitle"><i class="bi bi-shield-lock-fill"></i> Set Transfer Password</h3><button type="button" class="tf-x" data-close-modal="setupModal" aria-label="Close"><i class="bi bi-x-lg"></i></button></div>
+    <p class="modal-text">Create a transfer password (minimum 6 characters). You will need it for every transfer.</p>
+    <label class="form-label" for="setupPassword">Password</label>
+    <div class="pwd-wrap"><input type="password" id="setupPassword" class="form-control-custom" autocomplete="new-password" placeholder="New transfer password"><button type="button" class="password-eye" onclick="togglePassword('setupPassword', this)" aria-label="Show password"><i class="bi bi-eye"></i></button></div>
+    <label class="form-label" for="setupPasswordConfirm" style="margin-top:12px">Confirm Password</label>
+    <div class="pwd-wrap"><input type="password" id="setupPasswordConfirm" class="form-control-custom" autocomplete="new-password" placeholder="Re-enter password"><button type="button" class="password-eye" onclick="togglePassword('setupPasswordConfirm', this)" aria-label="Show password"><i class="bi bi-eye"></i></button></div>
+    <div class="modal-error" id="setupError" role="alert"></div>
+    <div class="tf-actions"><button type="button" class="btn-outline-custom" data-close-modal="setupModal">Cancel</button><button type="button" class="btn-primary-custom" id="setupBtn"><i class="bi bi-check-circle me-2"></i>Set Password</button></div>
+  </div>
 </div>
 
-<!-- VERIFY MODAL -->
-<div class="modal-overlay" id="verifyModal">
-    <div class="modal-box">
-        <div class="modal-icon"><i class="bi bi-lock-fill"></i></div>
-        <div class="modal-title">Confirm Transfer</div>
-        <div class="modal-subtitle">Transfer confirm करने के लिए अपना password डालें।</div>
-        
-        <div class="modal-info" id="verifyDetails" style="padding: 16px;"></div>
-        
-        <div class="password-wrapper">
-            <input type="password" id="verifyPassword" class="modal-input" placeholder="Transfer password" autocomplete="current-password">
-            <button type="button" class="password-eye" onclick="togglePassword('verifyPassword', this)">
-                <i class="bi bi-eye"></i>
-            </button>
-        </div>
-        <button class="modal-btn" id="verifyBtn">
-            <i class="bi bi-shield-check me-2"></i>Verify & Send
-        </button>
-        <button class="modal-btn modal-btn-cancel" id="verifyCancelBtn">
-            Cancel
-        </button>
-        <button class="forgot-link" id="forgotPasswordBtn">
-            🔑 Forgot Password?
-        </button>
-        <div class="modal-error" id="verifyError"></div>
-    </div>
+<!-- ====== CONFIRM + PASSWORD ====== -->
+<div class="tf-modal" id="verifyModal" role="dialog" aria-modal="true" aria-labelledby="verifyTitle">
+  <div class="tf-modal-box">
+    <div class="tf-modal-head"><h3 id="verifyTitle"><i class="bi bi-send-check"></i> Confirm Transfer</h3><button type="button" class="tf-x" data-close-modal="verifyModal" aria-label="Close"><i class="bi bi-x-lg"></i></button></div>
+    <div class="verify-details" id="verifyDetails"></div>
+    <label class="form-label" for="verifyPassword" style="margin-top:14px">Transfer Password</label>
+    <div class="pwd-wrap"><input type="password" id="verifyPassword" class="form-control-custom" autocomplete="current-password" placeholder="Enter your transfer password"><button type="button" class="password-eye" onclick="togglePassword('verifyPassword', this)" aria-label="Show password"><i class="bi bi-eye"></i></button></div>
+    <div class="modal-error" id="verifyError" role="alert"></div>
+    <div class="text-right"><button type="button" class="link-btn" id="forgotPasswordBtn"><i class="bi bi-question-circle"></i> Forgot password?</button></div>
+    <div class="tf-actions"><button type="button" class="btn-outline-custom" id="verifyCancelBtn">Cancel</button><button type="button" class="btn-primary-custom" id="verifyBtn"><i class="bi bi-shield-check me-2"></i>Verify &amp; Send</button></div>
+  </div>
 </div>
 
-<div class="modal-overlay" id="forgotModal">
-    <div class="modal-box">
-        <div class="modal-icon" style="color: #f59e0b;"><i class="bi bi-key"></i></div>
-        <div class="modal-title">Reset Transfer Password</div>
-
-        <div class="modal-step active" id="forgotStep1">
-            <div class="modal-subtitle">
-                पहले अपना <strong>account password</strong> डालें (जो login के लिए use करते हैं)।
-            </div>
-            <div class="modal-info warn">
-                <i class="bi bi-exclamation-triangle me-1"></i>
-                यह आपके <strong>login password</strong> है, transfer password नहीं।
-            </div>
-            <div class="password-wrapper">
-                <input type="password" id="forgotAccountPassword" class="modal-input" placeholder="Account password" autocomplete="current-password">
-                <button type="button" class="password-eye" onclick="togglePassword('forgotAccountPassword', this)">
-                    <i class="bi bi-eye"></i>
-                </button>
-            </div>
-            <button class="modal-btn" id="forgotVerifyBtn">
-                <i class="bi bi-shield-check me-2"></i>Verify
-            </button>
-            <button class="modal-btn modal-btn-cancel" id="forgotCancelBtn1">
-                Cancel
-            </button>
-            <div class="modal-error" id="forgotError1"></div>
-        </div>
-
-        <div class="modal-step" id="forgotStep2">
-            <div class="modal-subtitle">
-                ✅ Verified! अब नया transfer password सेट करें।
-            </div>
-            <div class="password-wrapper">
-                <input type="password" id="forgotNewPassword" class="modal-input" placeholder="New password (min 6 characters)" autocomplete="new-password">
-                <button type="button" class="password-eye" onclick="togglePassword('forgotNewPassword', this)">
-                    <i class="bi bi-eye"></i>
-                </button>
-            </div>
-            <div class="password-wrapper">
-                <input type="password" id="forgotNewPasswordConfirm" class="modal-input" placeholder="Confirm new password" autocomplete="new-password">
-                <button type="button" class="password-eye" onclick="togglePassword('forgotNewPasswordConfirm', this)">
-                    <i class="bi bi-eye"></i>
-                </button>
-            </div>
-            <button class="modal-btn" id="forgotResetBtn">
-                <i class="bi bi-check-circle me-2"></i>Set New Password
-            </button>
-            <div class="modal-error" id="forgotError2"></div>
-        </div>
+<!-- ====== FORGOT TRANSFER PASSWORD ====== -->
+<div class="tf-modal" id="forgotModal" role="dialog" aria-modal="true" aria-labelledby="forgotTitle">
+  <div class="tf-modal-box">
+    <div class="tf-modal-head"><h3 id="forgotTitle"><i class="bi bi-key-fill" style="color:var(--rnd-gold)"></i> Reset Transfer Password</h3><button type="button" class="tf-x" data-close-modal="forgotModal" aria-label="Close"><i class="bi bi-x-lg"></i></button></div>
+    <div class="forgot-step active" id="forgotStep1">
+      <p class="modal-text">Step 1: confirm your <b>account (login) password</b>.</p>
+      <div class="pwd-wrap"><input type="password" id="forgotAccountPassword" class="form-control-custom" autocomplete="current-password" placeholder="Account password"><button type="button" class="password-eye" onclick="togglePassword('forgotAccountPassword', this)" aria-label="Show password"><i class="bi bi-eye"></i></button></div>
+      <div class="modal-error" id="forgotError1" role="alert"></div>
+      <div class="tf-actions"><button type="button" class="btn-outline-custom" id="forgotCancelBtn1">Cancel</button><button type="button" class="btn-primary-custom" id="forgotVerifyBtn"><i class="bi bi-shield-check me-2"></i>Verify</button></div>
     </div>
+    <div class="forgot-step" id="forgotStep2">
+      <p class="modal-text">Step 2: choose a new transfer password.</p>
+      <div class="pwd-wrap"><input type="password" id="forgotNewPassword" class="form-control-custom" autocomplete="new-password" placeholder="New transfer password"><button type="button" class="password-eye" onclick="togglePassword('forgotNewPassword', this)" aria-label="Show password"><i class="bi bi-eye"></i></button></div>
+      <div class="pwd-wrap" style="margin-top:10px"><input type="password" id="forgotNewPasswordConfirm" class="form-control-custom" autocomplete="new-password" placeholder="Confirm new password"><button type="button" class="password-eye" onclick="togglePassword('forgotNewPasswordConfirm', this)" aria-label="Show password"><i class="bi bi-eye"></i></button></div>
+      <div class="modal-error" id="forgotError2" role="alert"></div>
+      <div class="tf-actions"><button type="button" class="btn-outline-custom" data-close-modal="forgotModal">Cancel</button><button type="button" class="btn-primary-custom" id="forgotResetBtn"><i class="bi bi-check-circle me-2"></i>Set New Password</button></div>
+    </div>
+  </div>
 </div>
 
-<!-- ============================================ -->
-<!-- LOGIC FILE -->
-<!-- ============================================ -->
-<script type="module" src="transfer.js"></script>
-
-<!-- ============================================ -->
-<!-- SIDEBAR SCRIPT + LOADER (सिर्फ UI के लिए) -->
-<!-- ============================================ -->
 <script>
-    // ============================================
-    // PAGE LOADER
-    // ============================================
-    (function() {
-        const loader = document.getElementById('pageLoader');
-        const bar = document.getElementById('loaderProgressBar');
-        const status = document.getElementById('loaderStatus');
-
-        const steps = [
-            { pct: 15, label: 'Connecting...', delay: 200 },
-            { pct: 35, label: 'Loading wallet data...', delay: 500 },
-            { pct: 60, label: 'Fetching user info...', delay: 900 },
-            { pct: 85, label: 'Preparing interface...', delay: 1300 },
-            { pct: 100, label: 'Ready!', delay: 1700 }
-        ];
-
-        steps.forEach(({ pct, label, delay }) => {
-            setTimeout(() => {
-                bar.style.width = pct + '%';
-                status.textContent = label;
-            }, delay);
-        });
-
-        function hideLoader() {
-            bar.style.width = '100%';
-            status.textContent = 'Ready!';
-            setTimeout(() => {
-                loader.classList.add('hidden');
-                document.body.classList.remove('loading');
-            }, 300);
-        }
-
-        window.__hideTransferLoader = hideLoader;
-        setTimeout(hideLoader, 3000);
-    })();
-
-    // ============================================
-    // SIDEBAR
-    // ============================================
-    const sidebarPanel = document.getElementById('sidebarPanel');
-    const sidebarOverlay = document.getElementById('sidebarOverlay');
-    const menuToggleBtn = document.getElementById('menuToggleBtn');
-    const sidebarCloseBtn = document.getElementById('sidebarClose');
-
-    if(menuToggleBtn) {
-        menuToggleBtn.addEventListener('click', () => {
-            sidebarPanel.classList.add('open');
-            sidebarOverlay.classList.add('active');
-            document.body.style.overflow = 'hidden';
-        });
-    }
-    if(sidebarCloseBtn) {
-        sidebarCloseBtn.addEventListener('click', () => {
-            sidebarPanel.classList.remove('open');
-            sidebarOverlay.classList.remove('active');
-            document.body.style.overflow = '';
-        });
-    }
-    if(sidebarOverlay) {
-        sidebarOverlay.addEventListener('click', () => {
-            sidebarPanel.classList.remove('open');
-            sidebarOverlay.classList.remove('active');
-            document.body.style.overflow = '';
-        });
-    }
-
-    document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') {
-            if(sidebarPanel) sidebarPanel.classList.remove('open');
-            if(sidebarOverlay) sidebarOverlay.classList.remove('active');
-            document.body.style.overflow = '';
-        }
-    });
-
-    // ============================================
-    // LOGOUT
-    // ============================================
-    document.getElementById('logoutBtnSidebar').addEventListener('click', async (e) => {
-        e.preventDefault();
-        try {
-            const { getAuth, signOut } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js');
-            const { initializeApp, getApps } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js');
-            
-            let app;
-            if (getApps().length > 0) {
-                app = getApps()[0];
-            } else {
-                const firebaseConfig = {
-                    apiKey: "AIzaSyAz-TLmOhiy-_vHHmIjW8gyIOqTR_PT9o0",
-                    authDomain: "rnd2-70080.firebaseapp.com",
-                    databaseURL: "https://rnd2-70080-default-rtdb.asia-southeast1.firebasedatabase.app",
-                    projectId: "rnd2-70080",
-                    storageBucket: "rnd2-70080.firebasestorage.app",
-                    messagingSenderId: "468625887938",
-                    appId: "1:468625887938:web:5cb4ddbcf31b6fc0a4615b"
-                };
-                app = initializeApp(firebaseConfig);
-            }
-            const auth = getAuth(app);
-            await signOut(auth);
-            window.location.href = 'login.html';
-        } catch (err) {
-            console.error('Logout error:', err);
-            window.location.href = 'login.html';
-        }
-    });
-
-    // ============================================
-    // SIDEBAR USER INFO
-    // ============================================
-    setTimeout(async () => {
-        try {
-            const { getAuth } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js');
-            const { getDatabase, ref, get } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js');
-            const { initializeApp, getApps } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js');
-            
-            let app;
-            if (getApps().length > 0) {
-                app = getApps()[0];
-            } else {
-                return;
-            }
-            const auth = getAuth(app);
-            const user = auth.currentUser;
-            if (user) {
-                const db = getDatabase(app);
-                const snap = await get(ref(db, 'users/' + user.uid));
-                if (snap.exists()) {
-                    const u = snap.val();
-                    const name = u.name || u.username || u.referralCode || 'User';
-                    document.getElementById('sidebarName').textContent = name;
-                    document.getElementById('sidebarUserId').textContent = 'ID: ' + (u.username || user.uid.substring(0, 16)) + '...';
-                    document.getElementById('sidebarAvatar').textContent = name.charAt(0).toUpperCase();
-                }
-            }
-        } catch (err) {
-            console.warn('Sidebar fill error:', err);
-        }
-    }, 600);
+  document.querySelectorAll('.js-year').forEach(function (el) { el.textContent = String(new Date().getFullYear()); });
 </script>
-
+<script type="module" src="transfer.js?v=20261203"></script>
 </body>
 </html>
