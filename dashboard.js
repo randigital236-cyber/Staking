@@ -1,70 +1,83 @@
 // ============================================================
-// RND STAKING PLATFORM - DASHBOARD.JS (v12 - UID = REFERRAL CODE)
+// RND STAKING PLATFORM - DASHBOARD.JS (v13, 2026 redesign)
 // ============================================================
-// ✅ Daily release (unchanged, working)
-// ✅ Referral chain FIXED
-// ✅ v12: Firebase UID ही User ID + Referral Code है
-// ✅ FIXED: Rank calculation exactly matches Rank Reward page
+// Same Firebase project, same database paths, same field names.
+//
+// FIXES in v13
+// 1. DAILY RELEASE
+//    - Date now comes from Firebase SERVER time in India time (IST).
+//      Before, it used the phone's clock: changing the phone date
+//      could release many days of RND early.
+//    - Days are re-calculated INSIDE the transaction, so two open
+//      tabs / two devices can never release the same day twice.
+//    - Each package now remembers its own lastReleaseDate. A newly
+//      bought package no longer receives "missed days" from before
+//      it was purchased. Old packages continue exactly from the
+//      user's existing lastReleaseDate (nothing lost, nothing doubled).
+//    - Release transaction IDs are fixed per package per day
+//      (rel_<package>_<date>) = duplicate-proof.
+//    - The release transaction runs only when something is due
+//      (once a day), not on every dashboard visit.
+// 2. REFERRAL COMMISSION RETRY
+//    - Sponsors are found with small reads (no full user downloads),
+//      including old 8-character referral codes that the old code
+//      could not resolve (one cause of "commission breaks for some users").
+//    - Each level is credited with ONE atomic multi-path write
+//      (wallet + earnings + team business + history together) instead
+//      of a transaction on the sponsor's whole record, which often
+//      failed for large/busy accounts.
+//    - Fixed per-level IDs (comm_<package>_L<level>) are checked first,
+//      so a level is never paid twice. A temporary error leaves the
+//      package in a retryable state (it is not marked processed).
+// 3. FIREBASE COST
+//    - Before: the whole user record (all packages + ALL transactions)
+//      was downloaded about 6 times per dashboard visit, and the
+//      settings node could be written by users.
+//    - Now: small field reads, packages once, latest 6 transactions,
+//      and 5 tiny live listeners (the 4 wallets + locked RND) that are
+//      removed when the page closes.
+// 4. NEW: Swap Wallet (USDT) card. Missing field = 0 (no migration).
+// 5. Removed the unused dashboard transfer code (Send Money lives on
+//    transfer.html, which will be fixed in its own step).
+// v13.1: "Recent Transactions" card removed from the dashboard
+//    (the full list is on transactions.html). Nothing else changed.
+// v13.2: Welcome chips show "Day N" (as the old dashboard), days since the
+//    ID was created and days since the first package (India date).
 // ============================================================
 
 import { initializeApp } from "firebase/app";
 import { getAuth, onAuthStateChanged, signOut } from "firebase/auth";
-import { getDatabase, ref, get, update, runTransaction, onValue, set, query, orderByChild, equalTo, limitToLast } from "firebase/database";
+import {
+    getDatabase, ref, get, update, runTransaction, onValue,
+    query, orderByChild, orderByKey, equalTo, limitToLast, limitToFirst,
+    startAt, endAt, increment
+} from "firebase/database";
 
 // ============================================================
-// FIREBASE CONFIG
+// FIREBASE CONFIG (unchanged)
 // ============================================================
 const firebaseConfig = {
-  apiKey: "AIzaSyAz-TLmOhiy-_vHHmIjW8gyIOqTR_PT9o0",
-  authDomain: "rnd2-70080.firebaseapp.com",
-  databaseURL: "https://rnd2-70080-default-rtdb.asia-southeast1.firebasedatabase.app",
-  projectId: "rnd2-70080",
-  storageBucket: "rnd2-70080.firebasestorage.app",
-  messagingSenderId: "468625887938",
-  appId: "1:468625887938:web:5cb4ddbcf31b6fc0a4615b",
-  measurementId: "G-ELVJD5NQKB"
+    apiKey: "AIzaSyAz-TLmOhiy-_vHHmIjW8gyIOqTR_PT9o0",
+    authDomain: "rnd2-70080.firebaseapp.com",
+    databaseURL: "https://rnd2-70080-default-rtdb.asia-southeast1.firebasedatabase.app",
+    projectId: "rnd2-70080",
+    storageBucket: "rnd2-70080.firebasestorage.app",
+    messagingSenderId: "468625887938",
+    appId: "1:468625887938:web:5cb4ddbcf31b6fc0a4615b",
+    measurementId: "G-ELVJD5NQKB"
 };
-
-const DOMAIN = "https://staking.randigital.in";
-const REGISTER_URL = `${DOMAIN}/register.html`;
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
 
+const DOMAIN = "https://staking.randigital.in";
+const REGISTER_URL = `${DOMAIN}/register.html`;
+const RELEASE_TIMEZONE = 'Asia/Kolkata';
+
 // ============================================================
-// GLOBAL VARIABLES
+// SETTINGS
 // ============================================================
-let rndPrice = 1.00;
-let currentUserData = null;
-let currentUserId = null;
-let isDashboardLoading = false;
-let listenerOff = null;
-let listenerTimeout = null;
-let releaseInProgress = false;
-let commissionInProgress = false;
-let updateTimer = null;
-let transferLock = false;
-
-const TRANSFER_STATUS = {
-    SUCCESS: 'success',
-    FAILED: 'failed',
-    UNKNOWN: 'unknown'
-};
-
-const WALLET_CURRENCY = {
-    depositWallet: 'USDT',
-    referralWallet: 'USDT',
-    rndWallet: 'RND'
-};
-
-const WALLET_PRECISION = {
-    depositWallet: 2,
-    referralWallet: 2,
-    rndWallet: 8
-};
-
-// Commission settings
 const COMMISSION_LEVELS = [
     { level: 1, percent: 0.08 },
     { level: 2, percent: 0.04 },
@@ -74,9 +87,7 @@ const COMMISSION_LEVELS = [
 ];
 const COMMISSION_STALE_MS = 2 * 60 * 1000;
 
-// ============================================================
-// RANK SETTINGS (Matching exactly with Rank Reward Page)
-// ============================================================
+// Same thresholds as the Rank Reward page (rank title = Team Business only)
 const RANK_LEVELS = [
     { rank: 'Member', minBusiness: 0 },
     { rank: 'Executive', minBusiness: 3000 },
@@ -86,1692 +97,1112 @@ const RANK_LEVELS = [
     { rank: 'Diamond', minBusiness: 100000 }
 ];
 
+// Small profile fields read individually (never the whole user record)
+const PROFILE_FIELDS = [
+    'uid', 'name', 'email', 'username', 'referralCode', 'referredBy', 'banned', 'createdAt',
+    'depositWallet', 'referralWallet', 'swapWallet', 'rndWallet', 'lockedRND', 'totalReleased',
+    'totalStake', 'teamBusiness', 'totalReferrals', 'referralEarnings',
+    'level1Earnings', 'level2Earnings', 'level3Earnings', 'level4Earnings', 'level5Earnings',
+    'teamStructure', 'lastReleaseDate'
+];
+const LIVE_FIELDS = ['depositWallet', 'referralWallet', 'swapWallet', 'rndWallet', 'lockedRND'];
+const RECENT_TX_LIMIT = 6;
+
 // ============================================================
-// UTILITY FUNCTIONS
+// STATE
 // ============================================================
+let rndPrice = 1;
+let serverOffset = 0;
+let currentUserId = null;
+let profile = {};
+let packages = {};
+let liveUnsubs = [];
+let loadStarted = false;
+let releaseInProgress = false;
+let commissionInProgress = false;
+
+// ============================================================
+// HELPERS
+// ============================================================
+const $ = (id) => document.getElementById(id);
+
+function escapeHtml(value) {
+    return String(value === null || value === undefined ? '' : value)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function num(v) {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : 0;
+}
+
+function round(value, dp) {
+    const f = Math.pow(10, dp);
+    return Math.round((num(value) + Number.EPSILON) * f) / f;
+}
+const round2 = (v) => round(v, 2);
+const round8 = (v) => round(v, 8);
+
+function fmt(value, dp) {
+    return num(value).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
+}
+const fmtUsd = (v) => '$' + fmt(v, 2);
+const fmtRnd = (v) => fmt(v, 4);
+
+function isValidFirebaseKey(key) {
+    return typeof key === 'string' && key.length > 0 && key.length <= 128 && !/[.#$\[\]\/]/.test(key);
+}
+
+function randomId() {
+    return Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+}
+
 function showToast(message, type = 'success') {
-    const container = document.getElementById('toastContainer');
+    const container = $('toastContainer');
     if (!container) return;
+    const icons = {
+        success: 'bi-check-circle-fill text-success',
+        error: 'bi-exclamation-triangle-fill text-danger',
+        info: 'bi-info-circle-fill text-info',
+        warning: 'bi-exclamation-circle-fill text-warning'
+    };
+    const kind = icons[type] ? type : 'info';
     const toast = document.createElement('div');
-    toast.className = `toast-custom ${type}`;
-    const icon = type === 'success' ? 'bi-check-circle-fill text-success' : 'bi-exclamation-triangle-fill text-danger';
-    const iconEl = document.createElement('i');
-    iconEl.className = 'bi ' + icon;
-    const msgEl = document.createElement('span');
-    msgEl.className = 'toast-msg';
-    msgEl.textContent = message;
-    toast.appendChild(iconEl);
-    toast.appendChild(msgEl);
+    toast.className = `toast-custom ${kind}`;
+    toast.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+    const icon = document.createElement('i');
+    icon.className = 'bi ' + icons[kind];
+    const msg = document.createElement('span');
+    msg.className = 'toast-msg';
+    msg.textContent = String(message);
+    toast.append(icon, msg);
+    while (container.children.length >= 3) container.firstElementChild.remove();
     container.appendChild(toast);
     setTimeout(() => {
         toast.style.opacity = '0';
-        toast.style.transform = 'translateX(100%)';
+        toast.style.transform = 'translateX(30px)';
         setTimeout(() => toast.remove(), 300);
     }, 5000);
 }
 
 function getGreeting() {
-    const hour = new Date().getHours();
-    if (hour < 12) return 'Morning';
-    if (hour < 17) return 'Afternoon';
-    return 'Evening';
+    const h = Number(new Intl.DateTimeFormat('en-US', { hour: 'numeric', hour12: false, timeZone: RELEASE_TIMEZONE }).format(new Date(serverNow())));
+    if (h < 12) return 'Good Morning';
+    if (h < 17) return 'Good Afternoon';
+    return 'Good Evening';
 }
 
-function generateTxId() {
-    return 'tx_' + Date.now() + '_' + Math.random().toString(36).substr(2, 8);
-}
-
-function generateBackupId() {
-    return 'backup_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6);
-}
-
-function getTodayDate() {
-    const d = new Date();
-    const yyyy = d.getFullYear();
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    return `${yyyy}-${mm}-${dd}`;
-}
-
-function getDaysBetween(dateStr1, dateStr2) {
-    if (!dateStr1 || !dateStr2) return 0;
-    const d1 = new Date(dateStr1 + 'T00:00:00');
-    const d2 = new Date(dateStr2 + 'T00:00:00');
-    const diffTime = d2.getTime() - d1.getTime();
-    return Math.round(diffTime / (1000 * 60 * 60 * 24));
-}
-
-function generateRequestId() {
-    if (typeof crypto !== 'undefined' && crypto.randomUUID) {
-        return crypto.randomUUID();
-    }
-    return 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 11) +
-           Math.random().toString(36).slice(2, 11);
-}
-
-function roundToPrecision(value, precision) {
-    const factor = Math.pow(10, precision);
-    return Math.round(value * factor) / factor;
-}
-
-function validateAmount(amount, walletType) {
-    if (typeof amount !== 'number' || !isFinite(amount) || Number.isNaN(amount)) {
-        return { valid: false, error: 'Amount must be a valid number' };
-    }
-    if (amount <= 0) {
-        return { valid: false, error: 'Amount must be greater than 0' };
-    }
-    const precision = WALLET_PRECISION[walletType] || 8;
-    const rounded = roundToPrecision(amount, precision);
-    if (Math.abs(rounded - amount) > 1e-10) {
-        return { valid: false, error: `Amount exceeds ${precision} decimal precision` };
-    }
-    return { valid: true, value: rounded };
-}
-
-function normalizeTransferHistory(raw) {
-    if (!raw) return [];
-    if (Array.isArray(raw)) return raw;
-    return Object.values(raw).filter(Boolean);
-}
-
-function isValidFirebaseKey(key) {
-    return typeof key === 'string' && key.length > 0 && !/[.#$\[\]\/]/.test(key);
-}
-
-function escapeHtml(value) {
-    return String(value === null || value === undefined ? '' : value)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
-}
-
-// ============================================================
-// RANK CALCULATOR (Matches Rank Reward Page exactly)
-// ============================================================
 function calculateRank(teamBusiness) {
-    const business = Number(teamBusiness) || 0;
+    const business = num(teamBusiness);
     let current = RANK_LEVELS[0];
-    for (let level of RANK_LEVELS) {
-        if (business >= level.minBusiness) {
-            current = level;
-        }
-    }
+    for (const level of RANK_LEVELS) if (business >= level.minBusiness) current = level;
     return current.rank;
 }
 
 // ============================================================
-// SIDEBAR CONTROLS
+// SERVER TIME + INDIA DATE (release dates never depend on the phone clock)
 // ============================================================
-const sidebarPanel = document.getElementById('sidebarPanel');
-const sidebarOverlay = document.getElementById('sidebarOverlay');
-const sidebarToggle = document.getElementById('sidebarToggle');
-const sidebarClose = document.getElementById('sidebarClose');
-
-function openSidebar() {
-    if (sidebarPanel) sidebarPanel.classList.add('open');
-    if (sidebarOverlay) sidebarOverlay.classList.add('active');
-    document.body.style.overflow = 'hidden';
+function serverNow() {
+    return Date.now() + serverOffset;
 }
 
-function closeSidebar() {
-    if (sidebarPanel) sidebarPanel.classList.remove('open');
-    if (sidebarOverlay) sidebarOverlay.classList.remove('active');
-    document.body.style.overflow = '';
-}
-
-if (sidebarToggle) sidebarToggle.addEventListener('click', openSidebar);
-if (sidebarClose) sidebarClose.addEventListener('click', closeSidebar);
-if (sidebarOverlay) sidebarOverlay.addEventListener('click', closeSidebar);
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSidebar(); });
-
-const logoutBtn = document.getElementById('logoutBtnSidebar');
-if (logoutBtn) {
-    logoutBtn.addEventListener('click', async (e) => {
-        e.preventDefault();
-        await signOut(auth);
-        window.location.href = 'login.html';
+function initServerOffset() {
+    return new Promise((resolve) => {
+        let done = false;
+        const finish = () => { if (!done) { done = true; resolve(); } };
+        let off = null;
+        off = onValue(ref(db, '.info/serverTimeOffset'), (snap) => {
+            serverOffset = num(snap.val());
+            finish();
+            if (off) { off(); off = null; }
+        }, finish);
+        if (done && off) { off(); off = null; }
+        setTimeout(finish, 4000);
     });
 }
 
+const IST_DATE_FMT = new Intl.DateTimeFormat('en-CA', {
+    timeZone: RELEASE_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit'
+});
+
+function dateKey(ms) {
+    // en-CA gives YYYY-MM-DD
+    return IST_DATE_FMT.format(new Date(ms));
+}
+
+function todayKey() {
+    return dateKey(serverNow());
+}
+
+function isDateKey(s) {
+    return typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+}
+
+function daysBetween(fromKey, toKey) {
+    if (!isDateKey(fromKey) || !isDateKey(toKey)) return 0;
+    const a = Date.parse(fromKey + 'T00:00:00Z');
+    const b = Date.parse(toKey + 'T00:00:00Z');
+    return Math.round((b - a) / 86400000);
+}
+
+function addDays(key, n) {
+    const d = new Date(Date.parse(key + 'T00:00:00Z') + n * 86400000);
+    return d.toISOString().slice(0, 10);
+}
+
+function formatDateTime(ts) {
+    const n = num(ts);
+    if (!n) return '';
+    return new Intl.DateTimeFormat('en-IN', {
+        day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: RELEASE_TIMEZONE
+    }).format(new Date(n));
+}
+
 // ============================================================
-// FETCH LIVE RATE
+// SMALL READ HELPERS
 // ============================================================
+async function readSmall(path) {
+    const snap = await get(ref(db, path));
+    return snap.exists() ? snap.val() : null;
+}
+
+async function readProfile(uid) {
+    const values = await Promise.all(PROFILE_FIELDS.map((f) => readSmall(`users/${uid}/${f}`)));
+    const out = {};
+    PROFILE_FIELDS.forEach((f, i) => { if (values[i] !== null) out[f] = values[i]; });
+    return out;
+}
+
 async function fetchLiveRate() {
     try {
-        const settingsRef = ref(db, 'settings/rate');
-        const snapshot = await get(settingsRef);
-        if (snapshot.exists()) {
-            rndPrice = snapshot.val();
-        } else {
-            const checkRef = await get(ref(db, 'settings'));
-            if (!checkRef.exists()) {
-                await set(ref(db, 'settings'), { rate: 1.00 });
-            }
-            rndPrice = 1.00;
-        }
-    } catch (error) {
-        console.error('Error fetching rate:', error);
+        const v = await readSmall('settings/rate');
+        if (num(v) > 0) rndPrice = num(v);
+    } catch (err) {
+        console.warn('Rate read failed:', err);
     }
     return rndPrice;
 }
 
 // ============================================================
-// GET USER BY IDENTIFIER
+// SIDEBAR / MENU
 // ============================================================
-async function getUserByIdentifier(identifier) {
+const sidebarPanel = $('sidebarPanel');
+const sidebarOverlay = $('sidebarOverlay');
+const sidebarToggle = $('sidebarToggle');
+
+function openSidebar() {
+    sidebarPanel?.classList.add('open');
+    sidebarOverlay?.classList.add('active');
+    sidebarToggle?.setAttribute('aria-expanded', 'true');
+    document.body.style.overflow = 'hidden';
+}
+function closeSidebar() {
+    sidebarPanel?.classList.remove('open');
+    sidebarOverlay?.classList.remove('active');
+    sidebarToggle?.setAttribute('aria-expanded', 'false');
+    document.body.style.overflow = '';
+}
+sidebarToggle?.addEventListener('click', openSidebar);
+$('bottomMenuBtn')?.addEventListener('click', openSidebar);
+$('sidebarClose')?.addEventListener('click', closeSidebar);
+sidebarOverlay?.addEventListener('click', closeSidebar);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSidebar(); });
+window.addEventListener('resize', () => { if (window.innerWidth > 991) closeSidebar(); });
+
+$('logoutBtnSidebar')?.addEventListener('click', async (e) => {
+    e.preventDefault();
+    detachLive();
+    try { await signOut(auth); } catch (_) { /* ignore */ }
+    window.location.replace('login.html');
+});
+
+// Connection indicator (tiny, built-in Firebase node)
+onValue(ref(db, '.info/connected'), (snap) => {
+    const el = $('liveIndicator');
+    if (!el) return;
+    const online = snap.val() === true;
+    el.classList.toggle('offline', !online);
+    const t = el.querySelector('.live-text');
+    if (t) t.textContent = online ? 'Live' : 'Offline';
+});
+
+// ============================================================
+// ACCOUNT RECOVERY (only when the user record is missing/incomplete)
+// ============================================================
+async function recordExists(uid, prof) {
+    if (['uid', 'email', 'referralCode', 'username', 'createdAt', 'name'].some((f) => prof[f] !== undefined)) return true;
+    if (Object.keys(prof).length > 0) return true;
+    // Rare: none of the small fields exist - confirm with one full read
+    const snap = await get(ref(db, `users/${uid}`));
+    return snap.exists();
+}
+
+async function fillMissingMetadata(uid, prof, authUser) {
+    const updates = {};
+    if (!prof.uid) updates.uid = uid;
+    if (!prof.email && authUser.email) updates.email = authUser.email;
+    if (!prof.username) updates.username = uid;
+    if (!prof.referralCode) updates.referralCode = uid;
+    if (!prof.name) updates.name = authUser.displayName || 'User';
+    if (!prof.createdAt) updates.createdAt = serverNow();
+    if (!prof.teamStructure) updates.teamStructure = { level1: 0, level2: 0, level3: 0, level4: 0, level5: 0 };
+    if (Object.keys(updates).length) {
+        try {
+            await update(ref(db, `users/${uid}`), updates);
+            Object.assign(prof, updates);
+        } catch (err) {
+            console.warn('Metadata fill skipped:', err);
+        }
+    }
+}
+
+async function emailUsedByOtherAccount(email, uid) {
+    if (!email) return false;
     try {
-        if (!identifier) return null;
-        
-        const usersRef = ref(db, 'users');
-        
-        if (isValidFirebaseKey(identifier)) {
-            const uidSnap = await get(ref(db, 'users/' + identifier));
-            if (uidSnap.exists()) {
-                const data = uidSnap.val();
-                return { uid: identifier, data: data, source: 'uid' };
+        const snap = await get(query(ref(db, 'users'), orderByChild('email'), equalTo(email), limitToFirst(2)));
+        if (!snap.exists()) return false;
+        return Object.keys(snap.val()).some((k) => k !== uid);
+    } catch (_) {
+        return false;
+    }
+}
+
+// Creates a fresh record ONLY if none exists (transaction = can never overwrite)
+async function createMissingRecord(uid, authUser) {
+    const now = serverNow();
+    const fresh = {
+        uid, email: authUser.email || '', username: uid, referralCode: uid,
+        name: authUser.displayName || 'User', createdAt: now, lastLogin: now,
+        depositWallet: 0, referralWallet: 0, swapWallet: 0, rndWallet: 0, lockedRND: 0,
+        releaseWallet: 0, totalReleased: 0, activePackages: 0, totalStake: 0, totalReferrals: 0,
+        teamBusiness: 0, rank: 'Member', role: 'user', banned: false, referredBy: '',
+        teamStructure: { level1: 0, level2: 0, level3: 0, level4: 0, level5: 0 }
+    };
+    const res = await runTransaction(ref(db, `users/${uid}`), (cur) => {
+        if (cur !== null) return; // exists → abort, never overwrite
+        return fresh;
+    });
+    if (res.committed) {
+        try {
+            await update(ref(db), { [`usernames/${uid}`]: uid, [`referralCodes/${uid}`]: uid });
+        } catch (_) { /* index only */ }
+    }
+    return res.committed;
+}
+
+// ============================================================
+// DAILY RELEASE (server date, per-package dates, duplicate-proof)
+// ============================================================
+function packageStartKey(pkg) {
+    const ts = num(pkg && (pkg.purchaseDate || pkg.timestamp));
+    return ts > 0 ? dateKey(ts) : '';
+}
+
+// The last day already released for this package.
+// = the latest of: the package's own lastReleaseDate, the user's
+//   lastReleaseDate (old packages) and the purchase day.
+//   Taking the latest can never release a day twice.
+function packageBaseKey(pkg, userLastKey, today) {
+    const candidates = [pkg.lastReleaseDate, userLastKey, packageStartKey(pkg)].filter(isDateKey);
+    if (!candidates.length) return addDays(today, -1); // same as old behaviour (1 day) when no date exists at all
+    return candidates.reduce((a, b) => (a > b ? a : b));
+}
+
+// Pure calculation, used for the pre-check AND inside the transaction.
+function computeRelease(pkgs, userLastKey, today) {
+    const changes = {};
+    let total = 0;
+    let anyChange = false;
+
+    for (const [key, pkg] of Object.entries(pkgs || {})) {
+        if (!pkg || typeof pkg !== 'object' || pkg.status !== 'active') continue;
+
+        const remaining = round8(pkg.remainingRND);
+        const daily = round8(pkg.dailyRelease);
+
+        if (remaining <= 0) {
+            changes[key] = { complete: true, amount: 0, today: 0, pending: 0, days: 0 };
+            anyChange = true;
+            continue;
+        }
+        if (daily <= 0) continue;
+
+        const base = packageBaseKey(pkg, userLastKey, today);
+        const days = daysBetween(base, today);
+        if (days <= 0) continue;
+
+        const amount = round8(Math.min(daily * days, remaining));
+        const todayAmt = round8(Math.min(daily, amount));
+        const pendingAmt = round8(amount - todayAmt);
+        const left = round8(remaining - amount);
+
+        changes[key] = { complete: left <= 0.00000001, amount, today: todayAmt, pending: pendingAmt, days, left };
+        total = round8(total + amount);
+        anyChange = true;
+    }
+    return { changes, total, anyChange };
+}
+
+async function processDailyRelease(uid) {
+    if (releaseInProgress) return false;
+    releaseInProgress = true;
+    const today = todayKey();
+    let releasedNow = 0;
+
+    try {
+        // Cheap pre-check with data we already have
+        const pre = computeRelease(packages, profile.lastReleaseDate, today);
+        if (!pre.anyChange) return false;
+
+        const result = await runTransaction(ref(db, `users/${uid}`), (cur) => {
+            if (!cur) return cur; // empty cache → SDK retries with server data
+
+            const plan = computeRelease(cur.packages || {}, cur.lastReleaseDate, today);
+            releasedNow = 0;
+            if (!plan.anyChange) return; // already done (other tab/device) → abort
+            releasedNow = plan.total;
+
+            const now = serverNow();
+            const pkgs = cur.packages || {};
+            const txs = cur.transactions || {};
+
+            for (const [key, ch] of Object.entries(plan.changes)) {
+                const pkg = pkgs[key];
+                if (!pkg) continue;
+
+                if (ch.amount > 0) {
+                    pkg.remainingRND = round8(num(pkg.remainingRND) - ch.amount);
+                    pkg.releasedRND = round8(num(pkg.releasedRND) + ch.amount);
+                    pkg.lastReleaseDate = today;
+
+                    const relId = `rel_${key}_${today}`;
+                    if (!txs[relId]) {
+                        txs[relId] = {
+                            type: 'daily_release', amount: ch.today, currency: 'RND',
+                            packageId: key, planName: pkg.planName || 'Package',
+                            timestamp: now, date: today, status: 'completed', txId: relId,
+                            description: `Daily release of ${ch.today.toFixed(4)} RND`
+                        };
+                    }
+                    if (ch.pending > 0) {
+                        const penId = `relp_${key}_${today}`;
+                        if (!txs[penId]) {
+                            txs[penId] = {
+                                type: 'pending_release', amount: ch.pending, currency: 'RND',
+                                packageId: key, planName: pkg.planName || 'Package',
+                                timestamp: now, date: today, status: 'completed', txId: penId,
+                                daysCount: ch.days - 1,
+                                description: `Pending release of ${ch.pending.toFixed(4)} RND for ${ch.days - 1} day(s)`
+                            };
+                        }
+                    }
+                }
+                if (ch.complete || num(pkg.remainingRND) <= 0) {
+                    pkg.remainingRND = 0;
+                    pkg.status = 'completed';
+                    pkg.completedDate = pkg.completedDate || today;
+                }
             }
+
+            if (plan.total > 0) {
+                cur.rndWallet = round8(num(cur.rndWallet) + plan.total);
+                cur.lockedRND = Math.max(0, round8(num(cur.lockedRND) - plan.total));
+                cur.totalReleased = round8(num(cur.totalReleased) + plan.total);
+            }
+            cur.lastReleaseDate = today;
+            cur.packages = pkgs;
+            cur.transactions = txs;
+            return cur;
+        });
+
+        if (result.committed && result.snapshot.exists()) {
+            const data = result.snapshot.val();
+            packages = data.packages || {};
+            for (const f of PROFILE_FIELDS) if (data[f] !== undefined) profile[f] = data[f];
+            if (releasedNow > 0) showToast(`Daily release credited: +${fmtRnd(releasedNow)} RND`, 'success');
+            return true;
         }
-        
-        const usernameQuery = query(usersRef, orderByChild('username'), equalTo(identifier));
-        const usernameSnap = await get(usernameQuery);
-        if (usernameSnap.exists()) {
-            const data = usernameSnap.val();
-            const uid = Object.keys(data)[0];
-            return { uid: uid, data: data[uid], source: 'username' };
-        }
-        
-        const referralQuery = query(usersRef, orderByChild('referralCode'), equalTo(identifier));
-        const referralSnap = await get(referralQuery);
-        if (referralSnap.exists()) {
-            const data = referralSnap.val();
-            const uid = Object.keys(data)[0];
-            return { uid: uid, data: data[uid], source: 'referralCode' };
-        }
-        
-        return null;
-    } catch (error) {
-        console.error('Error getting user by identifier:', error);
-        return null;
+        return false;
+    } catch (err) {
+        console.error('Daily release error (will retry next visit):', err);
+        return false;
+    } finally {
+        releaseInProgress = false;
     }
 }
 
 // ============================================================
-// STRICT REFERRER RESOLVER
+// REFERRAL COMMISSION RETRY (for packages whose commission did not finish)
 // ============================================================
-async function resolveReferrer(identifier) {
-    if (!identifier || typeof identifier !== 'string') return null;
-    const id = identifier.trim();
+
+// Resolves a referral identifier to a uid with small reads.
+// Returns uid or null (= genuinely not found). Throws on network errors.
+async function resolveUid(identifier) {
+    const id = String(identifier || '').trim();
     if (!id) return null;
+    const candidates = [id];
+    if (id.toUpperCase() !== id) candidates.push(id.toUpperCase());
+
+    const exists = async (uid) => {
+        if (!isValidFirebaseKey(uid)) return false;
+        const [a, b, c] = await Promise.all([
+            readSmall(`users/${uid}/referralCode`), readSmall(`users/${uid}/uid`), readSmall(`users/${uid}/email`)
+        ]);
+        return a !== null || b !== null || c !== null;
+    };
+
+    // 1. uid (current codes are uids)
+    if (await exists(id)) return id;
+
+    // 2. index nodes
+    for (const c of candidates) {
+        if (!isValidFirebaseKey(c)) continue;
+        const [byCode, byName] = await Promise.all([readSmall(`referralCodes/${c}`), readSmall(`usernames/${c}`)]);
+        for (const m of [byCode, byName]) if (typeof m === 'string' && await exists(m)) return m;
+    }
+
+    // 3. indexed queries (rules have .indexOn referralCode / username)
     const usersRef = ref(db, 'users');
+    for (const c of candidates) {
+        const s = await get(query(usersRef, orderByChild('referralCode'), equalTo(c), limitToFirst(1)));
+        if (s.exists()) return Object.keys(s.val())[0];
+    }
+    const s2 = await get(query(usersRef, orderByChild('username'), equalTo(id), limitToFirst(1)));
+    if (s2.exists()) return Object.keys(s2.val())[0];
 
+    // 4. old short codes = first characters of the sponsor's uid
+    if (id.length >= 6 && id.length < 20 && isValidFirebaseKey(id)) {
+        const s3 = await get(query(usersRef, orderByKey(), startAt(id), endAt(id + ''), limitToFirst(2)));
+        if (s3.exists()) {
+            const keys = Object.keys(s3.val()).filter((k) => k.startsWith(id));
+            if (keys.length === 1) return keys[0];
+            if (keys.length > 1) console.warn('Ambiguous short referral code:', id, keys);
+        }
+    }
+
+    // 5. last resort: full record exists under this key
     if (isValidFirebaseKey(id)) {
-        const uidSnap = await get(ref(db, 'users/' + id));
-        if (uidSnap.exists()) {
-            return { uid: id, data: uidSnap.val(), source: 'uid' };
-        }
+        const full = await get(ref(db, `users/${id}`));
+        if (full.exists()) return id;
     }
-
-    const codeCandidates = [id];
-    if (id.toUpperCase() !== id) codeCandidates.push(id.toUpperCase());
-    for (const code of codeCandidates) {
-        const snap = await get(query(usersRef, orderByChild('referralCode'), equalTo(code)));
-        if (snap.exists()) {
-            const data = snap.val();
-            const uids = Object.keys(data);
-            if (uids.length > 1) console.warn('⚠️ Duplicate referralCode found:', code, uids);
-            return { uid: uids[0], data: data[uids[0]], source: 'referralCode' };
-        }
-    }
-
-    const unameSnap = await get(query(usersRef, orderByChild('username'), equalTo(id)));
-    if (unameSnap.exists()) {
-        const data = unameSnap.val();
-        const uids = Object.keys(data);
-        if (uids.length > 1) console.warn('⚠️ Duplicate username found:', id, uids);
-        return { uid: uids[0], data: data[uids[0]], source: 'username' };
-    }
-
     return null;
 }
 
-// ============================================================
-// BACKUP SYSTEM
-// ============================================================
-async function createBackup(userId, action, data) {
-    try {
-        const backupId = generateBackupId();
-        const backupRef = ref(db, `backups/${userId}/${backupId}`);
-        
-        const backupData = {
-            action: action,
-            timestamp: Date.now(),
-            date: getTodayDate(),
-            data: data,
-            userId: userId,
-            backupId: backupId
-        };
-        
-        await set(backupRef, backupData);
-        console.log(`✅ Backup created: ${backupId} for action: ${action}`);
-        return backupId;
-    } catch (error) {
-        console.error('❌ Backup creation failed:', error);
-        return null;
-    }
+// Was this level already paid? (new txId check + old history check)
+async function commissionAlreadyPaid(sponsorUid, commTxId, buyerUid, packageId, level) {
+    const tx = await readSmall(`users/${sponsorUid}/transactions/${commTxId}`);
+    if (tx !== null) return true;
+    const snap = await get(query(ref(db, `users/${sponsorUid}/commissionHistory`), orderByChild('packageId'), equalTo(packageId)));
+    if (!snap.exists()) return false;
+    let found = false;
+    snap.forEach((c) => {
+        const h = c.val() || {};
+        if (h.txId === commTxId ||
+            (h.type === 'referral_commission' && h.fromUid === buyerUid && h.packageId === packageId && Number(h.level) === level)) {
+            found = true;
+            return true;
+        }
+        return false;
+    });
+    return found;
 }
 
-async function createMetadataBackup(userId, action) {
-    try {
-        const userSnap = await get(ref(db, 'users/' + userId));
-        if (!userSnap.exists()) return null;
-        
-        const userData = userSnap.val();
-        
-        const backupData = {
-            uid: userData.uid,
-            email: userData.email,
-            username: userData.username,
-            referralCode: userData.referralCode,
-            referredBy: userData.referredBy,
-            createdAt: userData.createdAt,
-            name: userData.name,
-            rank: userData.rank,
-            teamStructure: userData.teamStructure || {},
-            backupCreatedAt: Date.now(),
-            backupAction: action
-        };
-        
-        return await createBackup(userId, action, backupData);
-    } catch (error) {
-        console.error('❌ Metadata backup failed:', error);
-        return null;
-    }
-}
-
-async function getLatestBackup(userId) {
-    try {
-        const backupsRef = ref(db, `backups/${userId}`);
-        const queryRef = query(backupsRef, orderByChild('timestamp'), limitToLast(1));
-        const snapshot = await get(queryRef);
-        
-        if (!snapshot.exists()) return null;
-        
-        const data = snapshot.val();
-        const backupId = Object.keys(data)[0];
-        return { backupId: backupId, data: data[backupId] };
-    } catch (error) {
-        console.error('Error getting latest backup:', error);
-        return null;
-    }
-}
-
-// ============================================================
-// CHECK USER EXISTENCE
-// ============================================================
-async function checkUserExists(userId) {
-    try {
-        const userSnap = await get(ref(db, 'users/' + userId));
-        if (userSnap.exists()) {
-            return { exists: true, data: userSnap.val(), source: 'main' };
-        }
-        
-        const refSnap = await get(ref(db, 'referrals/' + userId));
-        if (refSnap.exists()) {
-            return { exists: true, data: { referral: refSnap.val() }, source: 'referral' };
-        }
-        
-        return { exists: false };
-    } catch (error) {
-        console.error('Error checking user existence:', error);
-        return { exists: false, error: error.message };
-    }
-}
-
-// ============================================================
-// SAFE RECOVER USER DATA
-// ============================================================
-async function recoverUserData(userId, authUser) {
-    try {
-        console.log('🔄 Starting recovery process for:', userId);
-        
-        const userSnap = await get(ref(db, 'users/' + userId));
-        
-        if (userSnap.exists()) {
-            const existingData = userSnap.val();
-            
-            const updates = {};
-            if (!existingData.uid) updates.uid = userId;
-            if (!existingData.email) updates.email = authUser.email || '';
-            if (!existingData.username) updates.username = userId;
-            if (!existingData.referralCode) updates.referralCode = userId;
-            if (!existingData.name) updates.name = authUser.displayName || 'User';
-            if (!existingData.createdAt) updates.createdAt = Date.now();
-            if (!existingData.teamStructure) {
-                updates.teamStructure = { level1: 0, level2: 0, level3: 0, level4: 0, level5: 0 };
-            }
-            
-            if (Object.keys(updates).length > 0) {
-                await update(ref(db, 'users/' + userId), updates);
-                console.log('✅ Metadata fields filled');
-            }
-            
-            const freshSnap = await get(ref(db, 'users/' + userId));
-            return freshSnap.exists() ? freshSnap.val() : existingData;
-        }
-        
-        console.log('🆕 Creating new user record (financial fields = 0)');
-        
-        const newUserData = {
-            uid: userId,
-            email: authUser.email || '',
-            username: userId,
-            referralCode: userId,
-            name: authUser.displayName || 'User',
-            createdAt: Date.now(),
-            lastLogin: Date.now(),
-            depositWallet: 0,
-            referralWallet: 0,
-            rndWallet: 0,
-            lockedRND: 0,
-            releaseWallet: 0,
-            totalReleased: 0,
-            activePackages: 0,
-            totalStake: 0,
-            totalReferrals: 0,
-            teamBusiness: 0,
-            rank: 'Member',
-            referredBy: null,
-            packages: {},
-            transactions: {},
-            transferHistory: [],
-            commissionHistory: [],
-            teamStructure: { level1: 0, level2: 0, level3: 0, level4: 0, level5: 0 },
-            lastReleaseDate: null
-        };
-        
-        const urlParams = new URLSearchParams(window.location.search);
-        const refCode = urlParams.get('ref');
-        if (refCode) {
-            const refResult = await getUserByIdentifier(refCode);
-            if (refResult && refResult.uid !== userId) {
-                newUserData.referredBy = (refResult.data && refResult.data.referralCode) || refResult.uid;
-                await runTransaction(ref(db, 'users/' + refResult.uid), (currentData) => {
-                    if (!currentData) return currentData;
-                    currentData.totalReferrals = (currentData.totalReferrals || 0) + 1;
-                    return currentData;
-                });
-            }
-        }
-        
-        await set(ref(db, 'users/' + userId), newUserData);
-        console.log('✅ New user created (all balances = 0)');
-        
-        return newUserData;
-        
-    } catch (error) {
-        console.error('❌ Error in recovery process:', error);
-        return null;
-    }
-}
-
-// ============================================================
-// SAFE DAILY RELEASE
-// ============================================================
-async function processDailyRelease(userId) {
-    if (releaseInProgress) {
-        console.log('⏳ Release already in progress, skipping...');
-        return null;
-    }
-    
-    releaseInProgress = true;
-    const today = getTodayDate();
-    
-    try {
-        const userRef = ref(db, 'users/' + userId);
-        
-        const preSnap = await get(userRef);
-        if (!preSnap.exists()) {
-            releaseInProgress = false;
-            return null;
-        }
-        
-        const preData = preSnap.val();
-        const lastReleaseDate = preData.lastReleaseDate || '';
-        
-        if (lastReleaseDate === today) {
-            console.log('✅ Release already processed today');
-            releaseInProgress = false;
-            return preData;
-        }
-        
-        let daysToProcess = 1;
-        if (lastReleaseDate) {
-            const daysDiff = getDaysBetween(lastReleaseDate, today);
-            if (daysDiff > 0) {
-                daysToProcess = daysDiff;
-            } else if (daysDiff === 0) {
-                releaseInProgress = false;
-                return preData;
-            }
-        }
-        
-        console.log(`📅 Processing ${daysToProcess} day(s) of release`);
-        
-        const result = await runTransaction(userRef, (currentData) => {
-            if (!currentData) return currentData;
-            
-            const packages = currentData.packages || {};
-            let updatedPackages = {};
-            let releaseTransactions = [];
-            let totalReleaseAmountAll = 0;
-            let hasActivePackages = false;
-            
-            for (const [pkgKey, pkg] of Object.entries(packages)) {
-                if (!pkg || pkg.status !== 'active') {
-                    updatedPackages[pkgKey] = pkg;
-                    continue;
-                }
-                
-                hasActivePackages = true;
-                const remainingRND = pkg.remainingRND || 0;
-                const dailyRelease = pkg.dailyRelease || 0;
-                
-                if (dailyRelease <= 0 || remainingRND <= 0) {
-                    if (remainingRND <= 0) {
-                        pkg.status = 'completed';
-                        pkg.remainingRND = 0;
-                    }
-                    updatedPackages[pkgKey] = pkg;
-                    continue;
-                }
-                
-                const totalPossibleRelease = dailyRelease * daysToProcess;
-                const totalReleaseAmount = Math.min(totalPossibleRelease, remainingRND);
-                const todayReleaseAmount = Math.min(dailyRelease, remainingRND);
-                const pendingReleaseAmount = totalReleaseAmount - todayReleaseAmount;
-                
-                pkg.remainingRND = remainingRND - totalReleaseAmount;
-                pkg.releasedRND = (pkg.releasedRND || 0) + totalReleaseAmount;
-                
-                if (pkg.remainingRND <= 0) {
-                    pkg.remainingRND = 0;
-                    pkg.status = 'completed';
-                }
-                
-                updatedPackages[pkgKey] = pkg;
-                totalReleaseAmountAll += totalReleaseAmount;
-                
-                releaseTransactions.push({
-                    type: 'daily_release',
-                    amount: todayReleaseAmount,
-                    currency: 'RND',
-                    packageId: pkgKey,
-                    planName: pkg.planName || 'Package',
-                    timestamp: Date.now(),
-                    date: today,
-                    status: 'completed',
-                    description: `Daily release of ${todayReleaseAmount.toFixed(4)} RND`
-                });
-                
-                if (pendingReleaseAmount > 0) {
-                    releaseTransactions.push({
-                        type: 'pending_release',
-                        amount: pendingReleaseAmount,
-                        currency: 'RND',
-                        packageId: pkgKey,
-                        planName: pkg.planName || 'Package',
-                        timestamp: Date.now(),
-                        date: today,
-                        status: 'completed',
-                        daysCount: daysToProcess - 1,
-                        description: `Pending release of ${pendingReleaseAmount.toFixed(4)} RND for ${daysToProcess - 1} day(s)`
-                    });
-                }
-            }
-            
-            currentData.lastReleaseDate = today;
-            
-            if (!hasActivePackages || totalReleaseAmountAll === 0) {
-                currentData.packages = updatedPackages;
-                return currentData;
-            }
-            
-            currentData.rndWallet = (currentData.rndWallet || 0) + totalReleaseAmountAll;
-            currentData.lockedRND = Math.max(0, (currentData.lockedRND || 0) - totalReleaseAmountAll);
-            currentData.totalReleased = (currentData.totalReleased || 0) + totalReleaseAmountAll;
-            currentData.packages = updatedPackages;
-            
-            const transactions = currentData.transactions || {};
-            releaseTransactions.forEach(tx => {
-                transactions[generateTxId()] = tx;
-            });
-            currentData.transactions = transactions;
-            
-            return currentData;
-        });
-        
-        if (result.committed && result.snapshot.exists()) {
-            const finalData = result.snapshot.val();
-            console.log(`✅ Daily release processed: +${finalData.totalReleased}`);
-            releaseInProgress = false;
-            return finalData;
-        }
-        
-        releaseInProgress = false;
-        return preData;
-        
-    } catch (error) {
-        console.error('❌ Daily release error:', error);
-        releaseInProgress = false;
-        return null;
-    }
-}
-
-// ============================================================
-// ATOMIC COMMISSION PROCESSING
-// ============================================================
-async function processReferralCommission(userId, packageId) {
-    const pkgRef = ref(db, `users/${userId}/packages/${packageId}`);
-    const claimToken = generateTxId();
+async function processReferralCommission(buyerUid, packageId) {
+    const pkgRef = ref(db, `users/${buyerUid}/packages/${packageId}`);
+    const claimToken = 'clm_' + randomId();
     let claimed = false;
 
     try {
-        const claimResult = await runTransaction(pkgRef, (pkg) => {
+        // STEP 1: claim lock on the package (prevents two tabs processing together)
+        const claim = await runTransaction(pkgRef, (pkg) => {
             if (!pkg) return pkg;
             if (pkg.commissionProcessed === true) return;
             if (pkg.status !== 'active' && pkg.status !== 'completed') return;
-            if (pkg.commissionProcessing === true) {
-                const age = Date.now() - (pkg.commissionProcessingAt || 0);
-                if (age < COMMISSION_STALE_MS) return;
-            }
+            if (pkg.commissionProcessing === true && (serverNow() - num(pkg.commissionProcessingAt)) < COMMISSION_STALE_MS) return;
             pkg.commissionProcessing = true;
-            pkg.commissionProcessingAt = Date.now();
+            pkg.commissionProcessingAt = serverNow();
             pkg.commissionClaimToken = claimToken;
             return pkg;
         });
-
-        if (!claimResult.committed) {
-            return null;
-        }
-        const claimedPkg = claimResult.snapshot.val();
-        if (!claimedPkg || claimedPkg.commissionClaimToken !== claimToken) {
-            return null;
-        }
+        if (!claim.committed) return null;
+        const claimedPkg = claim.snapshot.val();
+        if (!claimedPkg || claimedPkg.commissionClaimToken !== claimToken) return null;
         claimed = true;
 
-        const packageAmount = claimedPkg.usdtAmount || 0;
+        const packageAmount = round2(claimedPkg.usdtAmount);
+        const rate = num(claimedPkg.rndPriceAtTime) || rndPrice;
         if (packageAmount <= 0) {
-            await releaseClaim(pkgRef, claimToken);
-            return null;
+            await finalizeCommission(pkgRef, claimToken, [], 'Package amount is zero');
+            return true;
         }
 
-        const userSnapshot = await get(ref(db, 'users/' + userId));
-        if (!userSnapshot.exists()) {
-            await releaseClaim(pkgRef, claimToken);
-            return null;
-        }
-        const userData = userSnapshot.val();
-        const fromUserName = userData.username || userData.referralCode || userId;
+        // STEP 2: buyer info (small reads)
+        const [buyerRef, buyerName, buyerCode] = await Promise.all([
+            readSmall(`users/${buyerUid}/referredBy`),
+            readSmall(`users/${buyerUid}/username`),
+            readSmall(`users/${buyerUid}/referralCode`)
+        ]);
+        const fromUserName = buyerName || buyerCode || buyerUid;
 
-        let currentRefCode = userData.referredBy || null;
+        // STEP 3: walk the upline
+        let currentRef = typeof buyerRef === 'string' ? buyerRef : '';
         let level = 1;
-        const visited = new Set([userId]);
-        const processedTxIds = [];
-        let chainNote = '';
+        const visited = new Set([buyerUid]);
+        const paidIds = [];
+        let note = '';
 
-        while (currentRefCode && level <= 5) {
-            const refResult = await resolveReferrer(currentRefCode);
-            if (!refResult) {
-                chainNote = `Referrer not found at level ${level}: ${currentRefCode}`;
-                console.warn('⚠️', chainNote);
+        while (currentRef && level <= COMMISSION_LEVELS.length) {
+            const sponsorUid = await resolveUid(currentRef); // throws on network error → retry later
+            if (!sponsorUid) {
+                note = `Referrer not found at level ${level}: ${currentRef}`;
+                console.warn('⚠️', note);
                 break;
             }
-
-            const uid = refResult.uid;
-            if (visited.has(uid)) {
-                chainNote = `Loop detected at level ${level}`;
-                console.warn('⚠️', chainNote);
+            if (visited.has(sponsorUid)) {
+                note = `Loop detected at level ${level}`;
+                console.warn('⚠️', note);
                 break;
             }
-            visited.add(uid);
+            visited.add(sponsorUid);
 
-            const commissionPercent = COMMISSION_LEVELS.find(l => l.level === level)?.percent || 0;
-            const commissionAmount = roundToPrecision(packageAmount * commissionPercent, 2);
-            const commissionTxId = `comm_${packageId}_L${level}`;
+            const lvl = level;
+            const percent = COMMISSION_LEVELS[lvl - 1].percent;
+            const amount = round2(packageAmount * percent);
+            const commTxId = `comm_${packageId}_L${lvl}`;
 
-            if (commissionAmount > 0) {
-                const lvl = level;
-                const txResult = await runTransaction(ref(db, 'users/' + uid), (currentData) => {
-                    if (!currentData) return currentData;
-
-                    const commissionHistory = Array.isArray(currentData.commissionHistory)
-                        ? currentData.commissionHistory
-                        : normalizeTransferHistory(currentData.commissionHistory);
-                    const transactions = currentData.transactions || {};
-
-                    const alreadyPaid =
-                        transactions[commissionTxId] ||
-                        commissionHistory.some(h => h && (
-                            h.txId === commissionTxId ||
-                            (h.type === 'referral_commission' &&
-                             h.fromUid === userId &&
-                             h.packageId === packageId &&
-                             h.level === lvl)
-                        ));
-                    if (alreadyPaid) return currentData;
-
-                    currentData.referralWallet = roundToPrecision(
-                        (currentData.referralWallet || 0) + commissionAmount, 2
-                    );
-                    const levelKey = `level${lvl}Earnings`;
-                    currentData[levelKey] = roundToPrecision(
-                        (currentData[levelKey] || 0) + commissionAmount, 2
-                    );
-                    currentData.referralEarnings = roundToPrecision(
-                        (currentData.referralEarnings || 0) + commissionAmount, 2
-                    );
-                    currentData.totalReferralCommission = roundToPrecision(
-                        (currentData.totalReferralCommission || 0) + commissionAmount, 2
-                    );
-                    currentData.teamBusiness = roundToPrecision(
-                        (currentData.teamBusiness || 0) + packageAmount, 2
-                    );
-
-                    commissionHistory.push({
-                        type: 'referral_commission',
-                        level: lvl,
-                        percent: commissionPercent * 100,
-                        amount: commissionAmount,
-                        fromUser: fromUserName,
-                        fromUid: userId,
-                        packageId: packageId,
-                        txId: commissionTxId,
-                        timestamp: Date.now(),
-                        date: getTodayDate(),
-                        description: `${commissionPercent * 100}% from Level ${lvl}`
-                    });
-                    currentData.commissionHistory = commissionHistory;
-
-                    transactions[commissionTxId] = {
-                        type: 'referral_commission',
-                        amount: commissionAmount,
-                        currency: 'USDT',
-                        level: lvl,
-                        percent: commissionPercent * 100,
-                        fromUser: fromUserName,
-                        fromUid: userId,
-                        packageId: packageId,
-                        timestamp: Date.now(),
-                        date: getTodayDate(),
-                        status: 'completed',
-                        txId: commissionTxId
+            if (amount > 0) {
+                const paid = await commissionAlreadyPaid(sponsorUid, commTxId, buyerUid, packageId, lvl);
+                if (!paid) {
+                    const now = serverNow();
+                    const base = `users/${sponsorUid}`;
+                    const histKey = `c${now}_${packageId}_L${lvl}`;
+                    const record = {
+                        type: 'referral_commission', amount, currency: 'USDT', level: lvl, percent: percent * 100,
+                        fromUser: fromUserName, fromUid: buyerUid, packageId, rate,
+                        timestamp: now, date: todayKey(), status: 'completed', txId: commTxId
                     };
-                    currentData.transactions = transactions;
-
-                    return currentData;
-                });
-
-                const after = txResult.snapshot && txResult.snapshot.exists() ? txResult.snapshot.val() : null;
-                const written = !!(txResult.committed && after && after.transactions && after.transactions[commissionTxId]);
-                const paidEarlierOtherId = !!(after && Array.isArray(after.commissionHistory) &&
-                    after.commissionHistory.some(h => h && h.type === 'referral_commission' &&
-                        h.fromUid === userId && h.packageId === packageId && h.level === lvl));
-                if (!written && !paidEarlierOtherId) {
-                    throw new Error(`Commission write not confirmed for level ${lvl} (${uid})`);
+                    // ONE atomic write: either everything is saved or nothing is.
+                    await update(ref(db), {
+                        [`${base}/transactions/${commTxId}`]: record,
+                        [`${base}/commissionHistory/${histKey}`]: { ...record, description: `${percent * 100}% from Level ${lvl}` },
+                        [`${base}/referralWallet`]: increment(amount),
+                        [`${base}/referralEarnings`]: increment(amount),
+                        [`${base}/totalReferralCommission`]: increment(amount),
+                        [`${base}/level${lvl}Earnings`]: increment(amount),
+                        [`${base}/teamBusiness`]: increment(packageAmount)
+                    });
+                    // Verify it really reached the server
+                    const check = await readSmall(`${base}/transactions/${commTxId}`);
+                    if (check === null) throw new Error(`Commission write not confirmed (level ${lvl})`);
                 }
-
-                processedTxIds.push(commissionTxId);
+                paidIds.push(commTxId);
             }
 
-            currentRefCode = refResult.data.referredBy || null;
+            const nextRef = await readSmall(`users/${sponsorUid}/referredBy`);
+            currentRef = typeof nextRef === 'string' ? nextRef : '';
             level++;
         }
 
-        const finalizeResult = await runTransaction(pkgRef, (pkg) => {
-            if (!pkg) return pkg;
-            if (pkg.commissionClaimToken && pkg.commissionClaimToken !== claimToken) return;
-            pkg.commissionProcessed = true;
-            pkg.commissionProcessedAt = Date.now();
-            pkg.commissionProcessing = false;
-            pkg.commissionTxIds = processedTxIds;
-            pkg.commissionClaimToken = null;
-            if (chainNote) pkg.commissionNote = chainNote;
-            return pkg;
-        });
-        if (!finalizeResult.committed) {
-            console.warn('⚠️ Finalize not committed for', packageId);
-        }
-
-        console.log('✅ Commission processed for:', packageId, '| levels paid:', processedTxIds.length);
+        // STEP 4: mark processed only after every level is done or classified
+        await finalizeCommission(pkgRef, claimToken, paidIds, note);
+        console.log('✅ Commission processed for', packageId, '| levels:', paidIds.length);
         return true;
-
-    } catch (error) {
-        console.error('❌ Commission error (will retry on next load):', error);
+    } catch (err) {
+        console.error('❌ Commission error (will retry on next visit):', err);
         if (claimed) {
-            try { await releaseClaim(pkgRef, claimToken); } catch (_) {}
+            try {
+                await runTransaction(pkgRef, (pkg) => {
+                    if (!pkg) return pkg;
+                    if (pkg.commissionClaimToken !== claimToken) return;
+                    pkg.commissionProcessing = false;
+                    pkg.commissionClaimToken = null;
+                    pkg.commissionLastError = String(err && err.message || err).slice(0, 200);
+                    pkg.commissionLastErrorAt = serverNow();
+                    return pkg;
+                });
+            } catch (_) { /* stale lock expires after 2 minutes anyway */ }
         }
         return null;
     }
 }
 
-async function releaseClaim(pkgRef, claimToken) {
-    await runTransaction(pkgRef, (pkg) => {
+async function finalizeCommission(pkgRef, claimToken, paidIds, note) {
+    const res = await runTransaction(pkgRef, (pkg) => {
         if (!pkg) return pkg;
-        if (pkg.commissionClaimToken !== claimToken) return;
+        if (pkg.commissionClaimToken && pkg.commissionClaimToken !== claimToken) return;
+        pkg.commissionProcessed = true;
+        pkg.commissionProcessedAt = serverNow();
         pkg.commissionProcessing = false;
+        pkg.commissionTxIds = paidIds;
         pkg.commissionClaimToken = null;
+        pkg.commissionPartial = false;
+        pkg.commissionStatus = note ? 'chain_ended' : 'completed';
+        if (note) pkg.commissionNote = note;
         return pkg;
     });
+    if (!res.committed) console.warn('⚠️ Commission finalize not committed');
 }
 
-async function runPendingCommissions(userId, packages) {
+async function runPendingCommissions(uid) {
     if (commissionInProgress) return;
     commissionInProgress = true;
     try {
-        const now = Date.now();
-        const pendingKeys = Object.entries(packages || {})
-            .filter(([, pkg]) => {
-                if (!pkg) return false;
-                if (pkg.status !== 'active' && pkg.status !== 'completed') return false;
-                if (pkg.commissionProcessed === true) return false;
-                if (pkg.commissionProcessing === true &&
-                    (now - (pkg.commissionProcessingAt || 0)) < COMMISSION_STALE_MS) return false;
-                return true;
-            })
-            .map(([key]) => key);
-
-        for (const key of pendingKeys) {
-            await processReferralCommission(userId, key);
+        const now = serverNow();
+        const pending = Object.entries(packages || {})
+            .filter(([, p]) => p && (p.status === 'active' || p.status === 'completed') &&
+                p.commissionProcessed !== true &&
+                !(p.commissionProcessing === true && (now - num(p.commissionProcessingAt)) < COMMISSION_STALE_MS))
+            .map(([k]) => k);
+        for (const key of pending) {
+            await processReferralCommission(uid, key);
         }
     } catch (err) {
-        console.warn('Background commission queue failed:', err);
+        console.warn('Commission queue error:', err);
     } finally {
         commissionInProgress = false;
     }
 }
 
 // ============================================================
-// CALCULATE USER STATS
+// STATS
 // ============================================================
-function calculateUserStats(userData) {
-    const packages = userData.packages || {};
-    let totalLockedRND = 0;
-    let totalDailyRelease = 0;
-    let activePackages = 0;
-    let totalStake = 0;
-    let totalReleased = 0;
-    
-    for (let key in packages) {
-        const pkg = packages[key];
-        if (!pkg) continue;
-        
+function calculateStats() {
+    let locked = 0, daily = 0, active = 0, stake = 0, released = 0;
+    for (const pkg of Object.values(packages || {})) {
+        if (!pkg || typeof pkg !== 'object') continue;
         if (pkg.status === 'active') {
-            totalLockedRND += (pkg.remainingRND || 0);
-            totalDailyRelease += (pkg.dailyRelease || 0);
-            activePackages++;
-            totalStake += (pkg.usdtAmount || 0);
+            locked += num(pkg.remainingRND);
+            daily += num(pkg.dailyRelease);
+            active++;
+            stake += num(pkg.usdtAmount);
         }
-        totalReleased += (pkg.releasedRND || 0);
+        released += num(pkg.releasedRND);
     }
-    
-    return { 
-        totalLockedRND, 
-        totalDailyRelease, 
-        activePackages, 
-        totalStake, 
-        totalReleased 
+    return {
+        totalLockedRND: round8(locked), totalDailyRelease: round8(daily), activePackages: active,
+        activeStake: round2(stake), totalReleasedFromPackages: round8(released),
+        totalPackages: Object.keys(packages || {}).length
     };
 }
 
 // ============================================================
-// ATOMIC TRANSFER
+// RECENT TRANSACTIONS
 // ============================================================
-async function atomicTransfer(senderUid, recipientUid, recipientData, amount, walletType, currency, requestId) {
-    if (!senderUid || !recipientUid) {
-        return { status: TRANSFER_STATUS.FAILED, error: 'Missing user IDs' };
-    }
-    if (senderUid === recipientUid) {
-        return { status: TRANSFER_STATUS.FAILED, error: 'Cannot transfer to yourself' };
-    }
-    if (!WALLET_CURRENCY[walletType]) {
-        return { status: TRANSFER_STATUS.FAILED, error: 'Invalid wallet type' };
-    }
-    const amountCheck = validateAmount(amount, walletType);
-    if (!amountCheck.valid) {
-        return { status: TRANSFER_STATUS.FAILED, error: amountCheck.error };
-    }
-    const safeAmount = amountCheck.value;
-    const precision = WALLET_PRECISION[walletType];
-
-    const requestRef = ref(db, `transferRequests/${requestId}`);
-    try {
-        const existingReq = await get(requestRef);
-        if (existingReq.exists()) {
-            const reqData = existingReq.val();
-            console.log('♻️ Idempotent replay:', requestId);
-            return {
-                status: reqData.status === 'success' ? TRANSFER_STATUS.SUCCESS : reqData.status,
-                txId: reqData.txId,
-                error: reqData.error,
-                replayed: true
-            };
-        }
-    } catch (err) {
-        return { status: TRANSFER_STATUS.UNKNOWN, error: 'Could not verify request state' };
-    }
-
-    let senderData;
-    try {
-        const senderSnap = await get(ref(db, `users/${senderUid}`));
-        if (!senderSnap.exists()) {
-            return { status: TRANSFER_STATUS.FAILED, error: 'Sender not found' };
-        }
-        senderData = senderSnap.val();
-    } catch (err) {
-        return { status: TRANSFER_STATUS.UNKNOWN, error: 'Network error reading sender' };
-    }
-
-    const senderBalance = roundToPrecision(senderData[walletType] || 0, precision);
-    if (senderBalance < safeAmount) {
-        return {
-            status: TRANSFER_STATUS.FAILED,
-            error: `Insufficient balance. Available: ${senderBalance} ${currency}`
-        };
-    }
-
-    const newSenderBalance = roundToPrecision(senderBalance - safeAmount, precision);
-    const recipientBalance = roundToPrecision(recipientData[walletType] || 0, precision);
-    const newRecipientBalance = roundToPrecision(recipientBalance + safeAmount, precision);
-
-    const txId = 'TX_' + requestId.replace(/-/g, '').slice(0, 20);
-    const now = Date.now();
-    const senderUsername = senderData.username || senderData.referralCode || senderUid.slice(0, 8);
-    const recipientUsername = recipientData.username || recipientData.referralCode || recipientUid.slice(0, 8);
-
-    const updates = {};
-
-    updates[`transferRequests/${requestId}`] = {
-        requestId, txId, senderUid, recipientUid,
-        amount: safeAmount, currency, walletType,
-        status: TRANSFER_STATUS.SUCCESS,
-        createdAt: now, completedAt: now
-    };
-
-    updates[`users/${senderUid}/${walletType}`] = newSenderBalance;
-    updates[`users/${senderUid}/transferHistory/${txId}`] = {
-        type: 'sent', to: recipientUsername, toUid: recipientUid,
-        amount: safeAmount, currency, walletType,
-        from: senderUsername, fromUid: senderUid,
-        timestamp: now, txId, requestId, status: 'completed'
-    };
-    updates[`users/${senderUid}/transactions/${txId}`] = {
-        type: 'transfer_sent', amount: safeAmount, currency, walletType,
-        to: recipientUsername, toUid: recipientUid,
-        from: senderUsername, fromUid: senderUid,
-        timestamp: now, date: getTodayDate(), txId, requestId, status: 'completed'
-    };
-
-    updates[`users/${recipientUid}/${walletType}`] = newRecipientBalance;
-    updates[`users/${recipientUid}/transferHistory/${txId}`] = {
-        type: 'received', from: senderUsername, fromUid: senderUid,
-        to: recipientUsername, toUid: recipientUid,
-        amount: safeAmount, currency, walletType,
-        timestamp: now, txId, requestId, status: 'completed'
-    };
-    updates[`users/${recipientUid}/transactions/${txId}`] = {
-        type: 'transfer_received', amount: safeAmount, currency, walletType,
-        from: senderUsername, fromUid: senderUid,
-        to: recipientUsername, toUid: recipientUid,
-        timestamp: now, date: getTodayDate(), txId, requestId, status: 'completed'
-    };
-
-    try {
-        await update(ref(db), updates);
-        console.log('✅ Transfer committed atomically:', txId);
-        return { status: TRANSFER_STATUS.SUCCESS, txId };
-    } catch (err) {
-        console.error('❌ Transfer failed:', err);
-        try {
-            const checkReq = await get(requestRef);
-            if (checkReq.exists()) {
-                const reqData = checkReq.val();
-                if (reqData.status === TRANSFER_STATUS.SUCCESS) {
-                    return { status: TRANSFER_STATUS.SUCCESS, txId: reqData.txId };
-                }
-            }
-            return { status: TRANSFER_STATUS.FAILED, error: err.message || 'Transfer failed' };
-        } catch (reconErr) {
-            try {
-                await set(requestRef, {
-                    requestId, txId, senderUid, recipientUid,
-                    amount: safeAmount, currency, walletType,
-                    status: TRANSFER_STATUS.UNKNOWN,
-                    createdAt: now,
-                    error: 'Network ambiguity'
-                });
-            } catch (_) {}
-            return {
-                status: TRANSFER_STATUS.UNKNOWN,
-                txId,
-                error: 'Transfer status could not be confirmed. Please do not submit again.'
-            };
-        }
-    }
-}
-
-// ============================================================
-// RECONCILE PENDING TRANSFERS
-// ============================================================
-async function reconcilePendingTransfers(uid) {
-    try {
-        const pendingRef = ref(db, `users/${uid}/pendingTransfers`);
-        const snap = await get(pendingRef);
-        if (!snap.exists()) return [];
-
-        const results = [];
-        const pending = snap.val();
-        for (const requestId of Object.keys(pending)) {
-            try {
-                const reqSnap = await get(ref(db, `transferRequests/${requestId}`));
-                if (reqSnap.exists()) {
-                    const reqData = reqSnap.val();
-                    results.push({ requestId, status: reqData.status, txId: reqData.txId });
-                    if (reqData.status === TRANSFER_STATUS.SUCCESS || reqData.status === TRANSFER_STATUS.FAILED) {
-                        await set(ref(db, `users/${uid}/pendingTransfers/${requestId}`), null);
-                    }
-                } else {
-                    await set(ref(db, `users/${uid}/pendingTransfers/${requestId}`), null);
-                }
-            } catch (err) {
-                console.warn('Reconcile item failed:', requestId, err);
-            }
-        }
-        return results;
-    } catch (err) {
-        console.error('Reconciliation error:', err);
-        return [];
-    }
-}
-
-async function markPending(uid, requestId) {
-    try {
-        await set(ref(db, `users/${uid}/pendingTransfers/${requestId}`), {
-            requestId,
-            createdAt: Date.now()
-        });
-    } catch (_) {}
-}
-
-async function clearPending(uid, requestId) {
-    try {
-        await set(ref(db, `users/${uid}/pendingTransfers/${requestId}`), null);
-    } catch (_) {}
-}
-
-// ============================================================
-// REAL-TIME LISTENER
-// ============================================================
-function setupRealtimeListener(userId) {
-    if (listenerOff) {
-        listenerOff();
-        listenerOff = null;
-    }
-    if (listenerTimeout) {
-        clearTimeout(listenerTimeout);
-        listenerTimeout = null;
-    }
-    
-    const packagesRef = ref(db, 'users/' + userId + '/packages');
-    let updateTimer = null;
-    
-    listenerOff = onValue(packagesRef, (snapshot) => {
-        if (isDashboardLoading || !snapshot.exists()) return;
-        
-        if (updateTimer) {
-            clearTimeout(updateTimer);
-            updateTimer = null;
-        }
-        
-        updateTimer = setTimeout(() => {
-            const packages = snapshot.val();
-            if (currentUserData) {
-                currentUserData.packages = packages;
-                const stats = calculateUserStats(currentUserData);
-                updateDashboardUI(currentUserData, stats);
-            }
-            updateTimer = null;
-        }, 500);
-    });
-}
-
-// ============================================================
-// UPDATE DASHBOARD UI
-// ============================================================
-function updateDashboardUI(u, stats) {
-    const elements = {
-        depositWallet: document.getElementById('depositWalletValue'),
-        referralWallet: document.getElementById('referralWalletValue'),
-        rndWallet: document.getElementById('rndWalletValue'),
-        lockedRND: document.getElementById('lockedRNDValue'),
-        releaseWallet: document.getElementById('releaseWalletValue'),
-        totalReleased: document.getElementById('totalReleasedValue'),
-        activePackages: document.getElementById('activePackagesValue'),
-        totalStake: document.getElementById('totalStakeValue'),
-        teamBusiness: document.getElementById('teamBusinessValue'),
-        totalReferrals: document.getElementById('totalReferralsValue'),
-        releaseWalletInfo: document.getElementById('releaseWalletInfo'),
-        lockedRNDInfo: document.getElementById('lockedRNDInfo')
-    };
-    
-    const dailyReleaseValue = stats?.totalDailyRelease || 0;
-    const lockedRNDValue = stats?.totalLockedRND || u.lockedRND || 0;
-    
-    if (elements.depositWallet) elements.depositWallet.textContent = '$' + (u.depositWallet || 0).toFixed(2);
-    if (elements.referralWallet) elements.referralWallet.textContent = (u.referralWallet || 0).toFixed(2);
-    if (elements.rndWallet) elements.rndWallet.textContent = (u.rndWallet || 0).toFixed(4);
-    if (elements.lockedRND) elements.lockedRND.textContent = lockedRNDValue.toFixed(2);
-    if (elements.releaseWallet) elements.releaseWallet.textContent = dailyReleaseValue.toFixed(4) + ' RND';
-    if (elements.totalReleased) elements.totalReleased.textContent = (stats?.totalReleased || u.totalReleased || 0).toFixed(4);
-    if (elements.activePackages) elements.activePackages.textContent = stats?.activePackages || u.activePackages || 0;
-    if (elements.totalStake) elements.totalStake.textContent = (stats?.totalStake || u.totalStake || 0).toFixed(2);
-    if (elements.teamBusiness) elements.teamBusiness.textContent = '$' + (u.teamBusiness || 0).toFixed(2);
-    if (elements.totalReferrals) elements.totalReferrals.textContent = u.totalReferrals || 0;
-    
-    if (elements.releaseWalletInfo) elements.releaseWalletInfo.textContent = dailyReleaseValue.toFixed(4) + ' RND';
-    if (elements.lockedRNDInfo) elements.lockedRNDInfo.textContent = lockedRNDValue.toFixed(2) + ' RND';
-}
-
-// ============================================================
-// RENDER DASHBOARD
-// ============================================================
-function renderDashboard(u) {
-    const userUid = currentUserId || u.uid || u.referralCode || u.username || 'USER';
-    const referralCodeValue = u.referralCode || userUid;
-    const name = u.name || 'User';
-    const safeName = escapeHtml(name);
-    
-    const teamBusinessForRank = u.teamBusiness || 0;
-    const rank = calculateRank(teamBusinessForRank); // ✅ Using fixed rank calculator
-    
-    const isMember = rank === 'Member' || rank === 'member' || !rank;
-    const teamStructure = u.teamStructure || { level1: 0, level2: 0, level3: 0, level4: 0, level5: 0 };
-    const directReferrals = teamStructure.level1 || 0;
-    const totalReferrals = (teamStructure.level1 || 0) + (teamStructure.level2 || 0) + 
-                          (teamStructure.level3 || 0) + (teamStructure.level4 || 0) + 
-                          (teamStructure.level5 || 0);
-    
-    const depositWallet = u.depositWallet || 0;
-    const referralWallet = u.referralWallet || 0;
-    const rndWallet = u.rndWallet || 0;
-    const lockedRND = u.lockedRND || 0;
-    const totalReleased = u.totalReleased || 0;
-    const activePackages = u.activePackages || 0;
-    const totalStake = u.totalStake || 0;
-    const teamBusiness = u.teamBusiness || 0;
-    
-    const stats = calculateUserStats(u);
-    const releaseWallet = stats.totalDailyRelease;
-    
-    const level1Earn = u.level1Earnings || 0;
-    const level2Earn = u.level2Earnings || 0;
-    const level3Earn = u.level3Earnings || 0;
-    const level4Earn = u.level4Earnings || 0;
-    const level5Earn = u.level5Earnings || 0;
-    const referralEarnings = u.referralEarnings || 0;
-    
-    const teamLevels = u.teamStructure || { level1: 0, level2: 0, level3: 0, level4: 0, level5: 0 };
-    const packages = u.packages || {};
-    const totalPackages = Object.keys(packages).length;
-    
-    let daysPassed = 0;
-    for (let key in packages) {
-        const pkg = packages[key];
-        if (pkg.status === 'active' && pkg.dailyRelease > 0) {
-            const days = Math.floor((pkg.releasedRND || 0) / pkg.dailyRelease);
-            daysPassed = Math.max(daysPassed, days);
-        }
-    }
-    
-    document.getElementById('sidebarName').textContent = name;
-    document.getElementById('sidebarUserId').textContent = 'ID: ' + userUid.substring(0, 20) + '...';
-    document.getElementById('sidebarAvatar').textContent = name.charAt(0).toUpperCase();
-    
-    const badge = document.getElementById('referralBadge');
-    if (badge) badge.textContent = directReferrals;
-    
-    const referralLink = `${REGISTER_URL}?ref=${encodeURIComponent(referralCodeValue)}`;
-    const rankClass = isMember ? 'rank-badge member' : 'rank-badge';
-
-    document.getElementById('dashboardContent').innerHTML = `
-        <div class="row g-4">
-            <div class="col-12">
-                <div class="welcome-section">
-                    <div class="d-flex flex-wrap align-items-center justify-content-between gap-3">
-                        <div>
-                            <h2>Good ${getGreeting()}, <span>${safeName}</span></h2>
-                            <div class="d-flex flex-wrap align-items-center gap-3 mt-2">
-                                <span class="user-id-badge">
-                                    <i class="bi bi-person-badge me-1"></i>User ID: <strong style="font-size:0.7rem;">${escapeHtml(userUid.substring(0, 20))}...</strong>
-                                    <button class="copy-btn-small" data-copy-id="${escapeHtml(userUid)}"><i class="bi bi-clipboard"></i> Copy</button>
-                                </span>
-                                <span class="${rankClass}"><i class="bi bi-award me-1"></i>${rank}</span>
-                                <span class="rnd-price-badge">
-                                    <i class="bi bi-currency-dollar"></i> 1 RND = $${(rndPrice || 1).toFixed(4)}
-                                </span>
-                                <span class="days-remaining">
-                                    <i class="bi bi-box-seam"></i> ${totalPackages} Packages
-                                </span>
-                                ${daysPassed > 0 ? `<span class="days-remaining"><i class="bi bi-calendar"></i> Day ${daysPassed}</span>` : ''}
-                                <span class="status-badge active">
-                                    <i class="bi bi-shield-check"></i> Secure Mode
-                                </span>
-                            </div>
-                        </div>
-                        <div>
-                            <a href="deposit.html" class="btn-primary-custom me-2"><i class="bi bi-plus-circle me-1"></i>Deposit</a>
-    <a href="withdrawal.html" class="btn-outline-custom me-2"><i class="bi bi-arrow-up-right me-1"></i>Withdraw</a>
-    <a href="swap.html" class="btn-outline-custom"><i class="bi bi-arrow-left-right me-1"></i>Swap</a>
-                        </div>
-                    </div>
-                </div>
-            </div>
-            
-            <div class="col-12">
-                <div class="row g-3">
-                    <div class="col-6 col-lg-3">
-                        <div class="wallet-card">
-                            <div class="wallet-icon deposit"><i class="bi bi-wallet2"></i></div>
-                            <div class="wallet-number green" id="depositWalletValue">$${(depositWallet || 0).toFixed(2)}</div>
-                            <div class="wallet-label">Deposit Wallet</div>
-                            <div class="wallet-sub">USDT Balance</div>
-                        </div>
-                    </div>
-                    <div class="col-6 col-lg-3">
-                        <div class="wallet-card">
-                            <div class="wallet-icon referral"><i class="bi bi-coin"></i></div>
-                            <div class="wallet-number gold" id="referralWalletValue">${(referralWallet || 0).toFixed(2)}</div>
-                            <div class="wallet-label">💰 Referral Wallet</div>
-                            <div class="wallet-sub">USDT Balance</div>
-                        </div>
-                    </div>
-                    <div class="col-6 col-lg-3">
-                        <div class="wallet-card">
-                            <div class="wallet-icon rnd"><i class="bi bi-database"></i></div>
-                            <div class="wallet-number blue" id="rndWalletValue">${(rndWallet || 0).toFixed(4)}</div>
-                            <div class="wallet-label">RND Wallet</div>
-                            <div class="wallet-sub">💰 Total Released RND</div>
-                        </div>
-                    </div>
-                    <div class="col-6 col-lg-3">
-                        <div class="wallet-card">
-                            <div class="wallet-icon locked"><i class="bi bi-lock"></i></div>
-                            <div class="wallet-number purple" id="lockedRNDValue">${(lockedRND || 0).toFixed(2)}</div>
-                            <div class="wallet-label">🔒 Locked RND</div>
-                            <div class="wallet-sub">Remaining Locked</div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-            
-            <div class="col-12">
-                <div class="row">
-                    <div class="col-md-4">
-                        <div class="wallet-card" style="background:rgba(52,211,153,0.05);border-color:rgba(52,211,153,0.15);">
-                            <div class="wallet-icon release"><i class="bi bi-clock-history"></i></div>
-                            <div class="wallet-number teal" id="releaseWalletValue">${(releaseWallet || 0).toFixed(4)} RND</div>
-                            <div class="wallet-label">📅 Daily Release</div>
-                            <div class="wallet-sub">Fixed Per Day</div>
-                        </div>
-                    </div>
-                    <div class="col-md-4">
-                        <div class="wallet-card" style="background:rgba(96,165,250,0.05);border-color:rgba(96,165,250,0.15);">
-                            <div class="wallet-icon rnd"><i class="bi bi-cash-stack"></i></div>
-                            <div class="wallet-number" style="color:#60a5fa;" id="totalReleasedValue">${(totalReleased || 0).toFixed(4)} RND</div>
-                            <div class="wallet-label">📊 Total Released</div>
-                            <div class="wallet-sub">So Far</div>
-                        </div>
-                    </div>
-                    <div class="col-md-4">
-                        <div class="wallet-card" style="background:rgba(167,139,250,0.05);border-color:rgba(167,139,250,0.15);">
-                            <div class="wallet-icon locked"><i class="bi bi-box-seam"></i></div>
-                            <div class="wallet-number" style="color:#a78bfa;" id="activePackagesValue">${activePackages}</div>
-                            <div class="wallet-label">📦 Active Packages</div>
-                            <div class="wallet-sub">Currently Running</div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-            
-            <div class="col-12">
-                <div class="release-info-box">
-                    <div>
-                        <span class="label"><i class="bi bi-info-circle me-1"></i> Fixed daily release. Same amount every day until package completes.</span>
-                    </div>
-                    <div>
-                        <span class="label">Locked RND:</span>
-                        <span class="value" id="lockedRNDInfo">${(lockedRND || 0).toFixed(2)} RND</span>
-                    </div>
-                    <div>
-                        <span class="label">Daily Release:</span>
-                        <span class="value" id="releaseWalletInfo">${(releaseWallet || 0).toFixed(4)} RND</span>
-                    </div>
-                </div>
-            </div>
-            
-            <div class="col-12">
-                <h5 class="fw-bold mb-3"><i class="bi bi-diagram-3 text-success me-2"></i>Statistics</h5>
-                <div class="network-stats">
-                    <div class="network-stat-card">
-                        <div class="number" id="totalStakeValue">${(totalStake || 0).toFixed(2)}</div>
-                        <div class="label">Total Stake (USDT)</div>
-                    </div>
-                    <div class="network-stat-card">
-                        <div class="number" id="totalReferralsValue">${totalReferrals}</div>
-                        <div class="label">Total Referrals</div>
-                    </div>
-                    <div class="network-stat-card">
-                        <div class="number" id="teamBusinessValue">$${(teamBusiness || 0).toFixed(2)}</div>
-                        <div class="label">Team Business</div>
-                    </div>
-                </div>
-            </div>
-            
-            <div class="col-12">
-                <h5 class="fw-bold mb-3"><i class="bi bi-people text-success me-2"></i>Team Members by Level</h5>
-                <div class="level-stats">
-                    <div class="level-stat-card"><div class="number">${teamLevels.level1 || 0}</div><div class="label">Level 1</div></div>
-                    <div class="level-stat-card"><div class="number">${teamLevels.level2 || 0}</div><div class="label">Level 2</div></div>
-                    <div class="level-stat-card"><div class="number">${teamLevels.level3 || 0}</div><div class="label">Level 3</div></div>
-                    <div class="level-stat-card"><div class="number">${teamLevels.level4 || 0}</div><div class="label">Level 4</div></div>
-                    <div class="level-stat-card"><div class="number">${teamLevels.level5 || 0}</div><div class="label">Level 5</div></div>
-                </div>
-            </div>
-            
-            <div class="col-12">
-                <div class="card-glass">
-                    <div class="card-title"><i class="bi bi-cash-stack text-success me-2"></i>5 Level Referral Commissions</div>
-                    <div class="row">
-                        <div class="col-md-8">
-                            <div class="commission-row"><span class="level">Level 1 (8%)</span><span class="earnings">$${(level1Earn || 0).toFixed(2)}</span></div>
-                            <div class="commission-row"><span class="level">Level 2 (4%)</span><span class="earnings">$${(level2Earn || 0).toFixed(2)}</span></div>
-                            <div class="commission-row"><span class="level">Level 3 (2%)</span><span class="earnings">$${(level3Earn || 0).toFixed(2)}</span></div>
-                            <div class="commission-row"><span class="level">Level 4 (1%)</span><span class="earnings">$${(level4Earn || 0).toFixed(2)}</span></div>
-                            <div class="commission-row"><span class="level">Level 5 (1%)</span><span class="earnings">$${(level5Earn || 0).toFixed(2)}</span></div>
-                            <div class="commission-row" style="border-top:2px solid rgba(251,191,36,0.2);padding-top:10px;margin-top:4px;">
-                                <span class="level" style="font-weight:700;color:#fbbf24;">Total Referral Earnings</span>
-                                <span class="earnings" style="font-size:1.1rem;">$${(referralEarnings || 0).toFixed(2)}</span>
-                            </div>
-                        </div>
-                        <div class="col-md-4 text-center d-flex flex-column justify-content-center">
-                            <div style="padding:20px;background:rgba(46,204,113,0.05);border-radius:12px;border:1px solid rgba(46,204,113,0.1);">
-                                <small class="text-muted">Total Released</small>
-                                <h3 style="color:#60a5fa;">${(rndWallet || 0).toFixed(4)} RND</h3>
-                                <small class="text-muted">So Far</small>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-            
-            <div class="col-12">
-                <div class="card-glass">
-                    <div class="card-title"><i class="bi bi-link-45deg"></i>Your Referral Link</div>
-                    <div class="referral-box">
-                        <code>${referralLink}</code>
-                        <button class="copy-btn" data-copy="${referralLink}"><i class="bi bi-clipboard me-1"></i>Copy</button>
-                    </div>
-                    <div class="mt-3 d-flex flex-wrap gap-2">
-                        <span class="text-muted small"><i class="bi bi-people me-1"></i>Total Referrals: <strong style="color:#2ecc71;">${totalReferrals}</strong></span>
-                        <span class="text-muted small"><i class="bi bi-box-arrow-up-right me-1"></i>Referral Code: <strong style="color:#2ecc71;font-size:0.7rem;">${escapeHtml(referralCodeValue)}</strong></span>
-                    </div>
-                </div>
-            </div>
-            
-            <div class="col-12">
-                <div class="card-glass">
-                    <div class="card-title"><i class="bi bi-grid-3x3-gap-fill"></i>Quick Links</div>
-                    <div class="d-flex flex-wrap gap-2">
-                        <a href="deposit.html" class="btn-primary-custom"><i class="bi bi-arrow-down-circle me-1"></i>Deposit</a>
-                        <a href="withdrawal.html" class="btn-outline-custom"><i class="bi bi-arrow-up-circle me-1"></i>Withdraw</a>
-                        <a href="transfer.html" class="btn-outline-custom"><i class="bi bi-arrow-left-right me-1"></i>Transfer</a>
-                        <a href="referrals.html" class="btn-outline-custom"><i class="bi bi-people me-1"></i>Referrals</a>
-                        <a href="buy-package.html" class="btn-outline-custom"><i class="bi bi-box-seam me-1"></i>Buy Package</a>
-                        <a href="profile.html" class="btn-outline-custom"><i class="bi bi-person me-1"></i>Profile</a>
-                    </div>
-                </div>
-            </div>
-        </div>
-    `;
-    
-    document.querySelectorAll('.copy-btn-small').forEach(btn => {
-        btn.addEventListener('click', () => window.copyUserId(btn.dataset.copyId));
-    });
-
-    document.querySelectorAll('.copy-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            navigator.clipboard.writeText(btn.dataset.copy).then(() => {
-                btn.innerHTML = '<i class="bi bi-check-circle me-1"></i>Copied!';
-                setTimeout(() => { btn.innerHTML = '<i class="bi bi-clipboard me-1"></i>Copy'; }, 2000);
-            });
-        });
-    });
-}
-
-// ============================================================
-// COPY USER ID
-// ============================================================
-window.copyUserId = function(username) {
-    navigator.clipboard.writeText(username).then(() => {
-        showToast('✅ User ID copied!', 'success');
-    }).catch(() => {
-        const textArea = document.createElement('textarea');
-        textArea.value = username;
-        document.body.appendChild(textArea);
-        textArea.select();
-        document.execCommand('copy');
-        document.body.removeChild(textArea);
-        showToast('✅ User ID copied!', 'success');
-    });
+const TX_META = {
+    deposit:             { label: 'Deposit',              icon: 'bi-arrow-down-circle', c: 'var(--rnd-green)',  soft: 'var(--rnd-green-soft)',  dir: 'credit' },
+    package:             { label: 'Package Purchase',     icon: 'bi-box-seam',          c: 'var(--rnd-violet)', soft: 'var(--rnd-violet-soft)', dir: 'debit' },
+    daily_release:       { label: 'Daily Release',        icon: 'bi-clock-history',     c: 'var(--rnd-blue)',   soft: 'var(--rnd-blue-soft)',   dir: 'credit' },
+    pending_release:     { label: 'Pending Release',      icon: 'bi-hourglass-split',   c: 'var(--rnd-blue)',   soft: 'var(--rnd-blue-soft)',   dir: 'credit' },
+    referral_commission: { label: 'Referral Commission',  icon: 'bi-people',            c: 'var(--rnd-gold)',   soft: 'var(--rnd-gold-soft)',   dir: 'credit' },
+    withdrawal:          { label: 'Withdrawal',           icon: 'bi-arrow-up-circle',   c: 'var(--rnd-red)',    soft: 'var(--rnd-red-soft)',    dir: 'debit' },
+    swap:                { label: 'Swap',                 icon: 'bi-arrow-repeat',      c: 'var(--rnd-cyan)',   soft: 'var(--rnd-cyan-soft)',   dir: 'neutral' },
+    transfer_sent:       { label: 'Money Sent',           icon: 'bi-send',              c: 'var(--rnd-red)',    soft: 'var(--rnd-red-soft)',    dir: 'debit' },
+    transfer_received:   { label: 'Money Received',       icon: 'bi-send-check',        c: 'var(--rnd-green)',  soft: 'var(--rnd-green-soft)',  dir: 'credit' },
+    rank_reward:         { label: 'Rank Reward',          icon: 'bi-trophy',            c: 'var(--rnd-gold)',   soft: 'var(--rnd-gold-soft)',   dir: 'credit' }
 };
 
-// ============================================================
-// TRANSFER HANDLER
-// ============================================================
-async function handleTransfer() {
-    if (transferLock) {
-        showToast('⏳ Transfer already in progress...', 'error');
-        return;
-    }
-
-    const recipientInput = document.getElementById('transferUserId');
-    const amountInput = document.getElementById('transferAmount');
-    const walletSelect = document.getElementById('transferWallet');
-    const btn = document.querySelector('#transferForm button[type="submit"]');
-    
-    if (!recipientInput || !amountInput || !walletSelect) {
-        return;
-    }
-    
-    const recipientIdentifier = recipientInput.value.trim();
-    const amountRaw = amountInput.value;
-    const walletType = walletSelect.value;
-    
-    if (!recipientIdentifier) {
-        showToast('❌ Please enter recipient ID', 'error');
-        return;
-    }
-    const amount = parseFloat(amountRaw);
-    if (!isFinite(amount) || Number.isNaN(amount) || amount <= 0) {
-        showToast('❌ Please enter a valid amount', 'error');
-        return;
-    }
-    if (!WALLET_CURRENCY[walletType]) {
-        showToast('❌ Invalid wallet type', 'error');
-        return;
-    }
-    
-    const user = auth.currentUser;
-    if (!user) { showToast('❌ Please login first', 'error'); return; }
-    
-    const recipient = await getUserByIdentifier(recipientIdentifier);
-    if (!recipient) {
-        showToast('❌ User not found!', 'error');
-        return;
-    }
-    if (recipient.uid === user.uid) {
-        showToast('❌ You cannot send money to yourself!', 'error');
-        return;
-    }
-
-    const requestId = generateRequestId();
-
-    transferLock = true;
-    if (btn) {
-        btn.disabled = true;
-        btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Sending...';
-    }
-
-    await markPending(user.uid, requestId);
-
-    try {
-        const result = await atomicTransfer(
-            user.uid,
-            recipient.uid,
-            recipient.data,
-            amount,
-            walletType,
-            WALLET_CURRENCY[walletType],
-            requestId
-        );
-
-        const currency = WALLET_CURRENCY[walletType];
-        const recipientName = recipient.data.username || recipient.data.referralCode || recipient.uid.slice(0, 8);
-
-        if (result.status === TRANSFER_STATUS.SUCCESS) {
-            showToast(`✅ ${amount} ${currency} sent to ${recipientName}!`, 'success');
-            recipientInput.value = '';
-            amountInput.value = '';
-            await clearPending(user.uid, requestId);
-            await loadDashboardData(user.uid);
-        } else if (result.status === TRANSFER_STATUS.UNKNOWN) {
-            showToast(
-                '⚠️ Transfer status could not be confirmed. Please DO NOT submit again. Checking...',
-                'error'
-            );
-            if (btn) btn.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>Verifying...';
-            setTimeout(() => {
-                if (btn) {
-                    btn.disabled = false;
-                    btn.innerHTML = '<i class="bi bi-send me-1"></i>Send';
-                }
-                transferLock = false;
-                loadDashboardData(user.uid);
-            }, 15000);
-            return;
-        } else {
-            showToast('❌ ' + (result.error || 'Transfer failed'), 'error');
-            await clearPending(user.uid, requestId);
-        }
-    } catch (error) {
-        console.error('Transfer error:', error);
-        showToast('❌ Error. Status will be verified on next load.', 'error');
-    }
-    
-    if (btn) {
-        btn.disabled = false;
-        btn.innerHTML = '<i class="bi bi-send me-1"></i>Send';
-    }
-    transferLock = false;
+function txMeta(type) {
+    const t = String(type || '').toLowerCase();
+    if (TX_META[t]) return TX_META[t];
+    if (t.includes('withdraw')) return TX_META.withdrawal;
+    if (t.includes('deposit')) return TX_META.deposit;
+    if (t.includes('swap')) return TX_META.swap;
+    if (t.includes('reward') || t.includes('bonus') || t.includes('offer')) return TX_META.rank_reward;
+    if (t.includes('commission')) return TX_META.referral_commission;
+    return { label: String(type || 'Transaction').replace(/_/g, ' '), icon: 'bi-receipt', c: 'var(--rnd-muted)', soft: 'rgba(148,163,184,.1)', dir: 'neutral' };
 }
 
-// ============================================================
-// LOAD DASHBOARD DATA
-// ============================================================
-async function loadDashboardData(userId) {
-    if (isDashboardLoading) return;
-    isDashboardLoading = true;
-    
+async function loadRecentTransactions(uid) {
+    const box = $('recentTxList');
+    if (!box) return;
     try {
-        // Step 1: Reconcile pending transfers
-        try {
-            const reconciliations = await reconcilePendingTransfers(userId);
-            for (const r of reconciliations) {
-                if (r.status === TRANSFER_STATUS.SUCCESS) {
-                    showToast(`✅ Previous transfer confirmed successful`, 'success');
-                } else if (r.status === TRANSFER_STATUS.FAILED) {
-                    showToast(`❌ Previous transfer failed`, 'error');
-                }
-            }
-        } catch (err) {
-            console.warn('Reconciliation skipped:', err);
-        }
+        const snap = await get(query(ref(db, `users/${uid}/transactions`), orderByChild('timestamp'), limitToLast(RECENT_TX_LIMIT)));
+        const items = [];
+        snap.forEach((c) => { const v = c.val(); if (v && typeof v === 'object') items.push({ id: c.key, ...v }); });
+        items.sort((a, b) => num(b.timestamp) - num(a.timestamp));
 
-        // Step 2: Check if user exists
-        const userSnap = await get(ref(db, 'users/' + userId));
-        
-        if (!userSnap.exists()) {
-            const authUser = auth.currentUser;
-            if (authUser) {
-                await loadDashboardData_internal(userId, authUser);
-            }
-            isDashboardLoading = false;
+        if (!items.length) {
+            box.innerHTML = '<div class="empty"><i class="bi bi-inbox"></i>No transactions yet</div>';
             return;
         }
-        
-        // Step 3: Process daily release
-        console.log('🔄 Processing daily release...');
-        await processDailyRelease(userId);
-        
-        // Step 4: ✅ Pending commissions (background, एक-एक करके)
-        const freshSnap = await get(ref(db, 'users/' + userId));
-        const u = freshSnap.val();
-        
-        // Background में चलेगा, dashboard load को block नहीं करेगा
-        runPendingCommissions(userId, u.packages || {}).catch(err =>
-            console.warn('Background commission failed:', err)
-        );
-        
-        // Step 5: Re-fetch data after release
-        const updatedSnap = await get(ref(db, 'users/' + userId));
-        const updatedData = updatedSnap.exists() ? updatedSnap.val() : u;
-        
-        currentUserData = updatedData;
-        currentUserId = userId;
-        
-        // Step 6: Render dashboard
-        renderDashboard(updatedData);
-        setupRealtimeListener(userId);
-        
-    } catch (error) {
-        console.error('Error loading dashboard:', error);
-        const dc = document.getElementById('dashboardContent');
-        if (dc) {
-            dc.innerHTML = `
-                <div class="text-center py-5">
-                    <i class="bi bi-exclamation-triangle text-danger fs-1 d-block mb-3"></i>
-                    <h4>Error Loading Dashboard</h4>
-                    <p class="text-muted">${escapeHtml(error.message || 'Please check connection.')}</p>
-                    <button class="btn btn-primary-custom mt-3" onclick="location.reload()">Refresh</button>
+        box.innerHTML = items.map((tx) => {
+            const m = txMeta(tx.type);
+            const cur = String(tx.currency || (String(tx.type).includes('release') ? 'RND' : 'USDT')).toUpperCase();
+            const amt = num(tx.amount);
+            const amtText = (cur === 'RND' ? fmtRnd(amt) : fmt(amt, 2)) + ' ' + escapeHtml(cur);
+            const sign = m.dir === 'credit' ? '+' : m.dir === 'debit' ? '−' : '';
+            const title = tx.type === 'referral_commission' && tx.level ? `${m.label} • L${escapeHtml(tx.level)}` : m.label;
+            return `
+              <div class="tx-item">
+                <div class="tx-icon" style="--c:${m.c};--soft:${m.soft}"><i class="bi ${m.icon}"></i></div>
+                <div class="tx-main">
+                  <div class="tx-title">${escapeHtml(title)}</div>
+                  <div class="tx-date">${escapeHtml(formatDateTime(tx.timestamp) || tx.date || '')}</div>
                 </div>
-            `;
-        }
-    } finally {
-        isDashboardLoading = false;
+                <div class="tx-amount ${m.dir}">${sign}${amtText}<span class="tx-status">${escapeHtml(tx.status || '')}</span></div>
+              </div>`;
+        }).join('');
+    } catch (err) {
+        console.warn('Recent transactions failed:', err);
+        box.innerHTML = '<div class="empty"><i class="bi bi-wifi-off"></i>Could not load transactions</div>';
     }
 }
 
-async function loadDashboardData_internal(userId, authUser) {
-    const checkResult = await checkUserExists(userId);
-    
-    if (checkResult.exists) {
-        const recovered = await recoverUserData(userId, authUser);
-        if (recovered) {
-            currentUserData = recovered;
-            currentUserId = userId;
-            renderDashboard(recovered);
-            setupRealtimeListener(userId);
-            showToast('✅ Data recovered successfully', 'success');
+// ============================================================
+// DAYS (India date, server time)
+// ============================================================
+function daysSince(ts) {
+    const n = num(ts);
+    if (!n) return null;
+    return Math.max(0, daysBetween(dateKey(n), todayKey()));
+}
+
+function dayInfo() {
+    let releaseDay = 0;          // old dashboard: Day N = released RND / daily release
+    let firstPkgTs = 0;
+    for (const pkg of Object.values(packages || {})) {
+        if (!pkg || typeof pkg !== 'object') continue;
+        const st = String(pkg.status || '').toLowerCase();
+        if (st !== 'active' && st !== 'completed') continue;
+        const t = num(pkg.purchaseDate || pkg.timestamp);
+        if (t && (!firstPkgTs || t < firstPkgTs)) firstPkgTs = t;
+        if (st === 'active' && num(pkg.dailyRelease) > 0) {
+            releaseDay = Math.max(releaseDay, Math.floor(num(pkg.releasedRND) / num(pkg.dailyRelease) + 1e-6));
         }
+    }
+    return { releaseDay, joinedDays: daysSince(profile.createdAt), packageDays: firstPkgTs ? daysSince(firstPkgTs) : null };
+}
+const dayWord = (n) => `${n} day${n === 1 ? '' : 's'}`;
+
+// ============================================================
+// RENDER
+// ============================================================
+function renderSidebar(uid) {
+    const name = profile.name || 'User';
+    if ($('sidebarName')) $('sidebarName').textContent = name;
+    if ($('sidebarUserId')) $('sidebarUserId').textContent = 'ID: ' + uid;
+    if ($('sidebarAvatar')) $('sidebarAvatar').textContent = (String(name).trim().charAt(0) || 'U').toUpperCase();
+    const ts = profile.teamStructure || {};
+    if ($('referralBadge')) $('referralBadge').textContent = String(num(ts.level1));
+}
+
+function renderTopbar() {
+    if ($('rateChipValue')) $('rateChipValue').textContent = `1 RND = $${fmt(rndPrice, 4)}`;
+    if ($('topbarDate')) {
+        $('topbarDate').textContent = new Intl.DateTimeFormat('en-IN', {
+            weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: RELEASE_TIMEZONE
+        }).format(new Date(serverNow()));
+    }
+}
+
+function renderDashboard(uid) {
+    const p = profile;
+    const stats = calculateStats();
+    const name = p.name || 'User';
+    const rank = calculateRank(p.teamBusiness);
+    const isMember = rank === 'Member';
+    const ts = p.teamStructure || {};
+    const lv = [1, 2, 3, 4, 5].map((i) => num(ts['level' + i]));
+    const teamTotal = lv.reduce((a, b) => a + b, 0);
+    const referralCode = p.referralCode || uid;
+    const referralLink = `${REGISTER_URL}?ref=${encodeURIComponent(referralCode)}`;
+    const lockedRnd = stats.totalLockedRND || num(p.lockedRND);
+    const totalReleased = Math.max(num(p.totalReleased), stats.totalReleasedFromPackages);
+    const totalStake = num(p.totalStake) || stats.activeStake;
+    const levelColors = ['var(--rnd-green)', 'var(--rnd-mint)', 'var(--rnd-blue)', 'var(--rnd-violet)', 'var(--rnd-pink)'];
+    const levelPct = ['8%', '4%', '2%', '1%', '1%'];
+    const shareText = encodeURIComponent('Join me on RND Staking: ' + referralLink);
+    const di = dayInfo();
+
+    renderSidebar(uid);
+    renderTopbar();
+
+    $('dashboardContent').innerHTML = `
+      <!-- WELCOME -->
+      <section class="welcome">
+        <div style="min-width:0">
+          <div class="welcome-greet">${escapeHtml(getGreeting())}</div>
+          <h2>${escapeHtml(name)} <span>👋</span></h2>
+          <div class="chip-row">
+            <span class="chip id" title="${escapeHtml(uid)}"><i class="bi bi-person-badge"></i><span class="id-text">${escapeHtml(uid)}</span>
+              <button type="button" data-copy="${escapeHtml(uid)}" data-copy-label="User ID">Copy</button></span>
+            <span class="chip rank ${isMember ? 'member' : ''}"><i class="bi bi-award"></i>${escapeHtml(rank)}</span>
+            <span class="chip"><i class="bi bi-box-seam"></i>${stats.totalPackages} Package${stats.totalPackages === 1 ? '' : 's'}</span>
+            ${di.releaseDay > 0 ? `<span class="chip"><i class="bi bi-calendar-check"></i>Day ${di.releaseDay}</span>` : ''}
+            ${di.joinedDays !== null ? `<span class="chip" title="Account created ${escapeHtml(formatDateTime(p.createdAt))}"><i class="bi bi-person-check"></i>Joined ${di.joinedDays === 0 ? 'today' : dayWord(di.joinedDays) + ' ago'}</span>` : ''}
+            ${di.packageDays !== null ? `<span class="chip"><i class="bi bi-hourglass-split"></i>Package active ${di.packageDays === 0 ? 'since today' : dayWord(di.packageDays)}</span>` : ''}
+          </div>
+        </div>
+        <div class="welcome-actions">
+          <a href="deposit.html" class="btn-primary-custom"><i class="bi bi-plus-circle"></i>Deposit</a>
+          <a href="buy-package.html" class="btn-outline-custom"><i class="bi bi-box-seam"></i>Buy Package</a>
+        </div>
+      </section>
+
+      <!-- WALLETS -->
+      <section class="wallet-grid" aria-label="Wallet balances">
+        <div class="wallet-card deposit">
+          <div class="wallet-top"><div class="wallet-icon"><i class="bi bi-wallet2"></i></div><span class="wallet-cur">USDT</span></div>
+          <div class="wallet-label">Deposit Wallet</div>
+          <div class="wallet-number" id="depositWalletValue">${fmtUsd(p.depositWallet)}</div>
+          <div class="wallet-sub">Used for package purchases</div>
+          <div class="wallet-actions"><a href="deposit.html">Deposit</a><a href="buy-package.html">Buy</a></div>
+        </div>
+        <div class="wallet-card referral">
+          <div class="wallet-top"><div class="wallet-icon"><i class="bi bi-people"></i></div><span class="wallet-cur">USDT</span></div>
+          <div class="wallet-label">Referral Wallet</div>
+          <div class="wallet-number" id="referralWalletValue">${fmtUsd(p.referralWallet)}</div>
+          <div class="wallet-sub">Referral commission earnings</div>
+          <div class="wallet-actions"><a href="withdrawal.html">Withdraw</a><a href="transfer.html">Send</a></div>
+        </div>
+        <div class="wallet-card swap">
+          <div class="wallet-top"><div class="wallet-icon"><i class="bi bi-arrow-repeat"></i></div><span class="wallet-cur">USDT</span></div>
+          <div class="wallet-label">Swap Wallet</div>
+          <div class="wallet-number" id="swapWalletValue">${fmtUsd(p.swapWallet)}</div>
+          <div class="wallet-sub">USDT received from RND swaps</div>
+          <div class="wallet-actions"><a href="swap.html">Swap</a><a href="buy-package.html">Buy</a></div>
+        </div>
+        <div class="wallet-card rnd">
+          <div class="wallet-top"><div class="wallet-icon"><i class="bi bi-coin"></i></div><span class="wallet-cur">RND</span></div>
+          <div class="wallet-label">RND Wallet</div>
+          <div class="wallet-number" id="rndWalletValue">${fmtRnd(p.rndWallet)}</div>
+          <div class="wallet-sub">≈ ${fmtUsd(num(p.rndWallet) * rndPrice)} • Available RND</div>
+          <div class="wallet-actions"><a href="swap.html">Swap</a><a href="withdrawal.html">Withdraw</a></div>
+        </div>
+      </section>
+
+      <div class="release-banner">
+        <span class="rb-note"><i class="bi bi-info-circle"></i>Fixed daily release, credited every day (India time) until each package completes.</span>
+        <span>Daily Release: <strong id="releaseWalletInfo">${fmtRnd(stats.totalDailyRelease)} RND</strong></span>
+        <span>Locked: <strong id="lockedRNDInfo">${fmtRnd(lockedRnd)} RND</strong></span>
+      </div>
+
+      <!-- QUICK ACTIONS -->
+      <section class="section">
+        <div class="section-head"><h2><i class="bi bi-lightning-charge"></i>Quick Actions</h2></div>
+        <div class="qa-grid">
+          <a class="qa" href="deposit.html" style="--c:var(--rnd-green);--soft:var(--rnd-green-soft)"><i class="bi bi-arrow-down-circle"></i>Deposit</a>
+          <a class="qa" href="buy-package.html" style="--c:var(--rnd-violet);--soft:var(--rnd-violet-soft)"><i class="bi bi-box-seam"></i>Buy Package</a>
+          <a class="qa" href="swap.html" style="--c:var(--rnd-cyan);--soft:var(--rnd-cyan-soft)"><i class="bi bi-arrow-repeat"></i>Swap</a>
+          <a class="qa" href="withdrawal.html" style="--c:var(--rnd-red);--soft:var(--rnd-red-soft)"><i class="bi bi-arrow-up-circle"></i>Withdrawal</a>
+          <a class="qa" href="transfer.html" style="--c:var(--rnd-blue);--soft:var(--rnd-blue-soft)"><i class="bi bi-send"></i>Transfer</a>
+          <a class="qa" href="referrals.html" style="--c:var(--rnd-gold);--soft:var(--rnd-gold-soft)"><i class="bi bi-people"></i>Referrals</a>
+        </div>
+      </section>
+
+      <!-- STATISTICS -->
+      <section class="section">
+        <div class="section-head"><h2><i class="bi bi-bar-chart"></i>Overview</h2></div>
+        <div class="stat-grid">
+          <div class="stat-card" style="--c:var(--rnd-green)"><div class="s-label"><i class="bi bi-safe"></i>Total Stake</div><div class="s-value" id="totalStakeValue">${fmtUsd(totalStake)}</div><div class="s-hint">USDT invested in packages</div></div>
+          <div class="stat-card" style="--c:var(--rnd-violet)"><div class="s-label"><i class="bi bi-box-seam"></i>Active Packages</div><div class="s-value" id="activePackagesValue">${stats.activePackages}</div><div class="s-hint">${stats.totalPackages} total</div></div>
+          <div class="stat-card" style="--c:var(--rnd-blue)"><div class="s-label"><i class="bi bi-cash-stack"></i>Total Released RND</div><div class="s-value" id="totalReleasedValue">${fmtRnd(totalReleased)}</div><div class="s-hint">Released so far</div></div>
+          <div class="stat-card" style="--c:var(--rnd-violet)"><div class="s-label"><i class="bi bi-lock"></i>Locked RND</div><div class="s-value" id="lockedRNDValue">${fmtRnd(lockedRnd)}</div><div class="s-hint">Still to be released</div></div>
+          <div class="stat-card" style="--c:var(--rnd-gold)"><div class="s-label"><i class="bi bi-graph-up-arrow"></i>Team Business</div><div class="s-value" id="teamBusinessValue">${fmtUsd(p.teamBusiness)}</div><div class="s-hint">5-level network volume</div></div>
+          <div class="stat-card" style="--c:var(--rnd-gold)"><div class="s-label"><i class="bi bi-award"></i>Current Rank</div><div class="s-value">${escapeHtml(rank)}</div><div class="s-hint"><a href="rank-reward.html" class="text-success">View rank rewards →</a></div></div>
+          <div class="stat-card" style="--c:var(--rnd-mint)"><div class="s-label"><i class="bi bi-people"></i>Referral Count</div><div class="s-value" id="totalReferralsValue">${teamTotal}</div><div class="s-hint">${lv[0]} direct</div></div>
+          <div class="stat-card" style="--c:var(--rnd-gold)"><div class="s-label"><i class="bi bi-coin"></i>Referral Earnings</div><div class="s-value">${fmtUsd(p.referralEarnings)}</div><div class="s-hint">All levels combined</div></div>
+        </div>
+      </section>
+
+      <!-- REFERRAL (Recent Transactions removed — full list is on transactions.html) -->
+      <section class="section two-col">
+          <div class="card-glass">
+            <div class="section-head"><h2><i class="bi bi-cash-stack"></i>Referral Commissions</h2><a href="referrals.html">Details</a></div>
+            ${[1, 2, 3, 4, 5].map((i) => `
+              <div class="comm-row"><span class="lvl"><span class="dot" style="--c:${levelColors[i - 1]}"></span>Level ${i} (${levelPct[i - 1]})</span><span class="amt">${fmtUsd(p['level' + i + 'Earnings'])}</span></div>`).join('')}
+            <div class="comm-total"><span>Total Earnings</span><span class="mono">${fmtUsd(p.referralEarnings)}</span></div>
+          </div>
+
+          <div class="card-glass">
+            <div class="section-head"><h2><i class="bi bi-link-45deg"></i>Your Referral Link</h2></div>
+            <p class="text-muted" style="font-size:.85rem">Share this link. People who register with it join your team.</p>
+            <div class="referral-box">
+              <code title="${escapeHtml(referralLink)}">${escapeHtml(referralLink)}</code>
+              <button class="copy-btn" type="button" data-copy="${escapeHtml(referralLink)}" data-copy-label="Referral link"><i class="bi bi-clipboard"></i> Copy</button>
+            </div>
+            <div class="share-row">
+              <a href="https://wa.me/?text=${shareText}" target="_blank" rel="noopener"><i class="bi bi-whatsapp"></i>WhatsApp</a>
+              <a href="https://t.me/share/url?url=${encodeURIComponent(referralLink)}" target="_blank" rel="noopener"><i class="bi bi-telegram"></i>Telegram</a>
+              <button type="button" id="nativeShareBtn"><i class="bi bi-share"></i>Share</button>
+            </div>
+          </div>
+      </section>
+
+      <!-- TEAM BY LEVEL -->
+      <section class="section">
+        <div class="section-head"><h2><i class="bi bi-diagram-3"></i>Team Members by Level</h2><a href="referrals.html">View team</a></div>
+        <div class="level-grid">
+          ${lv.map((n, i) => `<div class="level-card" style="--c:${levelColors[i]}"><div class="n">${n}</div><div class="l">Level ${i + 1}</div></div>`).join('')}
+        </div>
+      </section>
+    `;
+
+    bindContentEvents(referralLink);
+}
+
+function copyText(text, label) {
+    const done = () => showToast(`${label || 'Text'} copied!`, 'success');
+    if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
     } else {
-        const newUser = await recoverUserData(userId, authUser);
-        if (newUser) {
-            currentUserData = newUser;
-            currentUserId = userId;
-            renderDashboard(newUser);
-            setupRealtimeListener(userId);
+        fallbackCopy(text, done);
+    }
+}
+function fallbackCopy(text, done) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); done(); } catch (_) { showToast('Copy failed. Please copy manually.', 'error'); }
+    ta.remove();
+}
+window.copyUserId = (id) => copyText(String(id || ''), 'User ID');
+
+function bindContentEvents(referralLink) {
+    document.querySelectorAll('#dashboardContent [data-copy]').forEach((btn) => {
+        btn.addEventListener('click', () => copyText(btn.dataset.copy, btn.dataset.copyLabel));
+    });
+    const share = $('nativeShareBtn');
+    if (share) {
+        share.addEventListener('click', async () => {
+            if (navigator.share) {
+                try { await navigator.share({ title: 'RND Staking', text: 'Join me on RND Staking', url: referralLink }); } catch (_) { /* cancelled */ }
+            } else {
+                copyText(referralLink, 'Referral link');
+            }
+        });
+    }
+}
+
+// Live wallet updates (tiny listeners only)
+function setWalletText(field, value, animate = true) {
+    const map = {
+        depositWallet: ['depositWalletValue', fmtUsd],
+        referralWallet: ['referralWalletValue', fmtUsd],
+        swapWallet: ['swapWalletValue', fmtUsd],
+        rndWallet: ['rndWalletValue', fmtRnd],
+        lockedRND: null
+    };
+    const entry = map[field];
+    if (!entry) return;
+    const el = $(entry[0]);
+    if (!el) return;
+    const text = entry[1](value);
+    if (el.textContent !== text) {
+        el.textContent = text;
+        if (animate) {
+            el.classList.remove('flash');
+            void el.offsetWidth;
+            el.classList.add('flash');
         }
     }
 }
 
+function attachLive(uid) {
+    detachLive();
+    for (const field of LIVE_FIELDS) {
+        let first = true;
+        const off = onValue(ref(db, `users/${uid}/${field}`), (snap) => {
+            const v = snap.exists() ? snap.val() : 0;
+            profile[field] = v;
+            setWalletText(field, v, !first);
+            first = false;
+        }, (err) => console.warn('Live listener error:', field, err));
+        liveUnsubs.push(off);
+    }
+}
+
+function detachLive() {
+    liveUnsubs.forEach((off) => { try { off(); } catch (_) { /* ignore */ } });
+    liveUnsubs = [];
+}
+window.addEventListener('pagehide', detachLive);
+
 // ============================================================
-// MAIN AUTH HANDLER
+// MESSAGES
 // ============================================================
+function showState(icon, color, title, text, buttonHtml) {
+    const dc = $('dashboardContent');
+    if (!dc) return;
+    dc.innerHTML = `
+      <div class="state-box">
+        <i class="bi ${icon}" style="color:${color}"></i>
+        <h4>${escapeHtml(title)}</h4>
+        <p>${escapeHtml(text)}</p>
+        ${buttonHtml || '<button class="btn-primary-custom" type="button" onclick="location.reload()"><i class="bi bi-arrow-clockwise"></i>Refresh</button>'}
+      </div>`;
+}
+
+// ============================================================
+// MAIN LOAD
+// ============================================================
+async function loadDashboard(user) {
+    const uid = user.uid;
+    currentUserId = uid;
+
+    await Promise.all([initServerOffset(), fetchLiveRate()]);
+
+    // 1. Small profile reads
+    profile = await readProfile(uid);
+
+    // 2. Missing record? (very rare) → safe recovery, never overwrite
+    if (!(await recordExists(uid, profile))) {
+        if (await emailUsedByOtherAccount(user.email, uid)) {
+            showState('bi-exclamation-triangle', 'var(--rnd-gold)', 'Account Already Exists',
+                'This email is registered with another account. Please contact support.');
+            return;
+        }
+        await createMissingRecord(uid, user);
+        profile = await readProfile(uid);
+        showToast('Your account record was set up.', 'info');
+    }
+
+    // 3. Banned?
+    if (profile.banned === true || profile.banned === 'true') {
+        detachLive();
+        showToast('Your account has been banned. Please contact support.', 'error');
+        try { await signOut(auth); } catch (_) { /* ignore */ }
+        setTimeout(() => window.location.replace('login.html'), 1500);
+        return;
+    }
+
+    await fillMissingMetadata(uid, profile, user);
+
+    // 4. Packages (needed for stats, release and commission retry)
+    packages = (await readSmall(`users/${uid}/packages`)) || {};
+
+    // 5. Daily release (only runs a transaction when something is due)
+    await processDailyRelease(uid);
+
+    // 6. Render + live wallet listeners
+    renderDashboard(uid);
+    attachLive(uid);
+
+    // 7. Retry unfinished referral commissions in the background
+    runPendingCommissions(uid).catch((err) => console.warn('Commission retry failed:', err));
+}
+
 onAuthStateChanged(auth, async (user) => {
     if (!user) {
-        window.location.href = 'login.html';
+        detachLive();
+        window.location.replace('login.html');
         return;
     }
+    if (loadStarted) return; // token refresh etc. must not reload everything
+    loadStarted = true;
 
     try {
-        await fetchLiveRate();
-        
-        const userSnap = await get(ref(db, 'users/' + user.uid));
-        
-        if (!userSnap.exists()) {
-            console.log('🔄 Checking existing data...');
-            const checkResult = await checkUserExists(user.uid);
-            
-            if (checkResult.exists) {
-                await loadDashboardData(user.uid);
-            } else {
-                const email = user.email;
-                if (email) {
-                    const usersSnap = await get(ref(db, 'users'));
-                    let emailExists = false;
-                    if (usersSnap.exists()) {
-                        const users = usersSnap.val();
-                        for (let uid in users) {
-                            if (users[uid].email === email && uid !== user.uid) {
-                                emailExists = true;
-                                break;
-                            }
-                        }
-                    }
-                    
-                    if (emailExists) {
-                        const dc = document.getElementById('dashboardContent');
-                        if (dc) {
-                            dc.innerHTML = `
-                                <div class="text-center py-5">
-                                    <i class="bi bi-exclamation-triangle text-warning fs-1 d-block mb-3"></i>
-                                    <h4>Account Already Exists</h4>
-                                    <p class="text-muted">This email is registered with another account.</p>
-                                    <button class="btn btn-primary-custom mt-3" onclick="location.reload()">Try Again</button>
-                                </div>
-                            `;
-                        }
-                        return;
-                    }
-                }
-                
-                await loadDashboardData(user.uid);
-            }
-            return;
-        }
-        
-        const u = userSnap.val();
-        
-        if (u && u.banned === true) {
-            alert('Your account has been banned.');
-            await signOut(auth);
-            window.location.href = 'login.html';
-            return;
-        }
-        
-        await loadDashboardData(user.uid);
-
+        await loadDashboard(user);
     } catch (error) {
-        console.error('Auth handler error:', error);
-        const dc = document.getElementById('dashboardContent');
-        if (dc) {
-            dc.innerHTML = `
-                <div class="text-center py-5">
-                    <i class="bi bi-exclamation-triangle text-danger fs-1 d-block mb-3"></i>
-                    <h4>Authentication Error</h4>
-                    <p class="text-muted">${escapeHtml(error.message || 'Please try again.')}</p>
-                    <button class="btn btn-primary-custom mt-3" onclick="location.reload()">Refresh</button>
-                </div>
-            `;
-        }
+        console.error('Dashboard load error:', error);
+        loadStarted = false;
+        const offline = error && /network|offline|disconnected/i.test(String(error.message || error.code || ''));
+        showState('bi-exclamation-triangle', 'var(--rnd-red)', 'Could not load dashboard',
+            offline ? 'Please check your internet connection and try again.' : (error && error.message) || 'Please try again.');
     }
-});
-
-// Cleanup
-window.addEventListener('beforeunload', () => {
-    if (listenerOff) { listenerOff(); listenerOff = null; }
-    if (listenerTimeout) { clearTimeout(listenerTimeout); listenerTimeout = null; }
-    if (updateTimer) { clearTimeout(updateTimer); updateTimer = null; }
 });
