@@ -2,23 +2,27 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=yes">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="description" content="Sign in to your RND Staking account securely.">
+  <meta name="robots" content="noindex, follow">
+  <meta name="theme-color" content="#060a14">
   <title>Login - RND Staking</title>
+
+  <!-- Favicon (same as index.html) -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2322c55e'/%3E%3Cpath d='M22 46V18h12c6 0 10 3.6 10 9 0 4-2.2 6.8-5.8 8L45 46h-7.4l-5.6-10H29v10zm7-16h4.6c2.4 0 3.9-1.2 3.9-3.2s-1.5-3.2-3.9-3.2H29z' fill='%23061a10'/%3E%3C/svg%3E">
 
   <!-- Preconnect for performance -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 
-  <!-- Fonts -->
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
-
-  <!-- Icons -->
+  <!-- Fonts & Icons -->
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
 
-  <!-- Styles -->
-  <link rel="stylesheet" href="login.css">
+  <!-- Styles (version tag forces browsers to load the new file, not an old cached copy) -->
+  <link rel="stylesheet" href="login.css?v=20261203">
 
   <!-- Firebase import map (must be before module script) -->
   <script type="importmap">
@@ -33,73 +37,117 @@
 </head>
 <body>
 
-  <!-- Toast notifications -->
+  <!-- Toast notifications (used by login.js) -->
   <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
 
-  <main class="login-container">
-    <div class="card-glass">
+  <div class="auth-shell">
 
-      <!-- Logo -->
-      <div class="brand text-center">
-        <div class="logo-text">
-          RND<span>Staking</span>
-        </div>
-        <p class="brand-subtitle">Welcome back! Sign in to your account</p>
+    <!-- ====== LEFT: BRAND PANEL (desktop) ====== -->
+    <aside class="auth-aside" aria-hidden="true">
+      <a class="brand" href="index.html" tabindex="-1">
+        <span class="brand-mark">R</span><span>RND Staking</span>
+      </a>
+
+      <div class="aside-copy">
+        <h2>Welcome back to <span>RND Staking</span></h2>
+        <p>Track your packages, daily releases, wallets and referral earnings from one dashboard.</p>
+        <ul class="aside-list">
+          <li><i class="bi bi-clock-history"></i>Daily automatic release to your RND Wallet</li>
+          <li><i class="bi bi-people"></i>5-level referral commission: 8% • 4% • 2% • 1% • 1%</li>
+          <li><i class="bi bi-shield-lock"></i>Withdrawals protected by a separate password</li>
+        </ul>
       </div>
 
-      <!-- Login Form -->
-      <form id="loginForm" novalidate>
-        <div class="form-group">
-          <label class="form-label" for="loginEmail">Email Address</label>
+      <div class="aside-foot">&copy; <span class="js-year">2026</span> Ran Digital (RND) • staking.randigital.in</div>
+    </aside>
+
+    <!-- ====== RIGHT: LOGIN FORM ====== -->
+    <main class="auth-main">
+      <div class="auth-card">
+
+        <a class="brand mobile-brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">R</span><span>RND Staking</span>
+        </a>
+
+        <a class="back-link" href="index.html"><i class="bi bi-arrow-left" aria-hidden="true"></i>Back to home</a>
+
+        <h1>Sign in</h1>
+        <p class="sub">Welcome back! Sign in to your account.</p>
+
+        <!-- Login Form (IDs unchanged — required by login.js) -->
+        <form id="loginForm" novalidate>
+          <div class="form-group">
+            <label class="form-label" for="loginEmail">Email Address</label>
+            <div class="input-wrapper">
+              <i class="bi bi-envelope input-icon" aria-hidden="true"></i>
+              <input
+                type="email"
+                id="loginEmail"
+                name="email"
+                class="form-control-custom"
+                placeholder="you@example.com"
+                autocomplete="email"
+                inputmode="email"
+                autocapitalize="off"
+                spellcheck="false"
+                autofocus
+                required>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <div class="label-row">
+              <label class="form-label" for="loginPassword">Password</label>
+              <a href="#" id="forgotPasswordLink" class="text-link link-small">Forgot password?</a>
+            </div>
+            <div class="input-wrapper">
+              <i class="bi bi-lock input-icon" aria-hidden="true"></i>
+              <input
+                type="password"
+                id="loginPassword"
+                name="password"
+                class="form-control-custom"
+                placeholder="••••••••"
+                autocomplete="current-password"
+                required>
+              <button type="button" class="toggle-password" id="togglePassword" aria-label="Show password">
+                <i class="bi bi-eye"></i>
+              </button>
+            </div>
+          </div>
+
+          <button type="submit" class="btn-primary-custom" id="loginBtn">
+            <span class="btn-text">Sign In <i class="bi bi-arrow-right"></i></span>
+          </button>
+        </form>
+
+        <!-- Password reset panel (opened by login.js) -->
+        <div class="reset-panel" id="resetPanel" role="region" aria-labelledby="resetTitle">
+          <h3 id="resetTitle">Reset your password</h3>
+          <p>Enter your account email and we'll send you a password reset link.</p>
           <div class="input-wrapper">
-            <i class="bi bi-envelope input-icon"></i>
-            <input
-              type="email"
-              id="loginEmail"
-              name="email"
-              class="form-control-custom"
-              placeholder="you@example.com"
-              autocomplete="email"
-              autofocus
-              required>
+            <i class="bi bi-envelope input-icon" aria-hidden="true"></i>
+            <input type="email" id="resetEmail" class="form-control-custom" placeholder="you@example.com" autocomplete="email" inputmode="email" autocapitalize="off" spellcheck="false">
+          </div>
+          <div class="reset-actions">
+            <button type="button" class="btn-ghost" id="resetCancelBtn">Cancel</button>
+            <button type="button" class="btn-primary-custom" id="resetSendBtn"><span class="btn-text">Send link</span></button>
           </div>
         </div>
 
-        <div class="form-group">
-          <label class="form-label" for="loginPassword">Password</label>
-          <div class="input-wrapper">
-            <i class="bi bi-lock input-icon"></i>
-            <input
-              type="password"
-              id="loginPassword"
-              name="password"
-              class="form-control-custom"
-              placeholder="••••••••"
-              autocomplete="current-password"
-              required>
-            <button type="button" class="toggle-password" id="togglePassword" aria-label="Show password">
-              <i class="bi bi-eye"></i>
-            </button>
-          </div>
-        </div>
+        <div class="divider">New to RND Staking?</div>
+        <p class="footer-text">Don't have an account? <a href="register.html" class="text-link">Create one</a></p>
 
-        <button type="submit" class="btn-primary-custom" id="loginBtn">
-          <span class="btn-text">Sign In <i class="bi bi-arrow-right"></i></span>
-        </button>
-      </form>
+        <div class="secure-note"><i class="bi bi-shield-check" aria-hidden="true"></i>Secured with Firebase Authentication</div>
+      </div>
+    </main>
+  </div>
 
-      <!-- Links -->
-      <p class="text-center footer-text">
-        Don't have an account? <a href="register.html" class="text-link">Register</a>
-      </p>
-      <p class="text-center">
-        <a href="#" id="forgotPasswordLink" class="text-link link-small">Forgot password?</a>
-      </p>
-
-    </div>
-  </main>
+  <script>
+    document.querySelectorAll('.js-year').forEach(function (el) { el.textContent = String(new Date().getFullYear()); });
+  </script>
 
   <!-- Firebase + App logic -->
-  <script type="module" src="login.js"></script>
+  <script type="module" src="login.js?v=20261203"></script>
 </body>
 </html>
