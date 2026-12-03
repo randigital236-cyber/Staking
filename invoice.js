@@ -1,6 +1,25 @@
+// ============================================================
+// INVOICE.JS — v3 (2026 redesign) — Package Statement & Invoices
+// ------------------------------------------------------------
+// v3 changes (vs old invoice.js):
+//   [COST]     Reads users/{uid}/packages + a few small fields only
+//              (old code downloaded the whole user node incl. all
+//              transactions and history).
+//   [SECURITY] Every value from the database is escaped (old code put
+//              name / plan name / email straight into innerHTML).
+//   [FIX]      Refunded / failed / cancelled packages are shown with their
+//              real status and NOT counted in the totals.
+//   [FIX]      Remaining RND falls back to total − released if missing.
+//   [NEW]      Payment breakdown (Deposit / Referral / Swap wallet).
+//   [NEW]      Filter (All / Active / Completed), newest first.
+//   [NEW]      Print / PDF of the full statement OR of one package invoice.
+//   Invoice numbers are unchanged (same formula as before) so numbers a
+//   user already saved still match.
+// This page is READ-ONLY. It never writes to the database.
+// ============================================================
 import { initializeApp } from "firebase/app";
 import { getAuth, onAuthStateChanged, signOut } from "firebase/auth";
-import { getDatabase, ref, get } from "firebase/database";
+import { getDatabase, ref, get, onValue } from "firebase/database";
 
 const firebaseConfig = {
     apiKey: "AIzaSyAz-TLmOhiy-_vHHmIjW8gyIOqTR_PT9o0",
@@ -17,347 +36,352 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
 
-function showToast(message, type = 'success') {
-    const container = document.getElementById('toastContainer');
-    const toast = document.createElement('div');
-    toast.className = `toast-custom ${type}`;
-    const icon = type === 'success' ? 'bi-check-circle-fill text-success' : 'bi-exclamation-triangle-fill text-danger';
-    toast.innerHTML = `<i class="bi ${icon}"></i><span class="toast-msg">${message}</span>`;
-    container.appendChild(toast);
-    setTimeout(() => {
-        toast.style.opacity = '0';
-        toast.style.transform = 'translateX(100%)';
-        setTimeout(() => toast.remove(), 300);
-    }, 5000);
-}
+const FIELDS = ['name', 'username', 'email', 'referralCode', 'createdAt', 'registrationDate', 'joinDate', 'banned', 'teamStructure', 'totalReferrals'];
+const COUNTED = ['active', 'completed'];
+const DAY = 24 * 60 * 60 * 1000;
 
-// Sidebar Logic
-const sidebarPanel = document.getElementById('sidebarPanel');
-const sidebarOverlay = document.getElementById('sidebarOverlay');
-const sidebarToggle = document.getElementById('sidebarToggle');
-const sidebarClose = document.getElementById('sidebarClose');
+const $ = (id) => document.getElementById(id);
+let state = { uid: '', user: {}, list: [], filter: 'all' };
 
-function openSidebar() {
-    sidebarPanel.classList.add('open');
-    sidebarOverlay.classList.add('active');
-    document.body.style.overflow = 'hidden';
-}
-function closeSidebar() {
-    sidebarPanel.classList.remove('open');
-    sidebarOverlay.classList.remove('active');
-    document.body.style.overflow = '';
-}
-sidebarToggle.addEventListener('click', openSidebar);
-sidebarClose.addEventListener('click', closeSidebar);
-sidebarOverlay.addEventListener('click', closeSidebar);
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSidebar(); });
-
-document.getElementById('logoutBtnSidebar').addEventListener('click', async (e) => {
-    e.preventDefault();
-    await signOut(auth);
-    window.location.href = 'login.html';
-});
-
+// ============================================================
 // Helpers
-function formatDate(timestamp) {
-    if (!timestamp) return 'N/A';
-    const d = new Date(timestamp);
-    return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+// ============================================================
+function esc(v) {
+    return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+const usd = (v) => '$' + num(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const rnd = (v, d = 2) => num(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+
+function toTime(v) {
+    if (!v) return 0;
+    if (typeof v === 'number') return v;
+    const s = String(v);
+    const t = /^\d{4}-\d{2}-\d{2}$/.test(s) ? new Date(s + 'T00:00:00+05:30').getTime() : new Date(s).getTime();
+    return Number.isFinite(t) ? t : 0;
+}
+function fDate(v) {
+    const t = toTime(v);
+    return t ? new Date(t).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }) : '—';
+}
+function fDateTime(v) {
+    const t = toTime(v);
+    return t ? new Date(t).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : '—';
 }
 
-function formatDateShort(timestamp) {
-    if (!timestamp) return 'N/A';
-    const d = new Date(timestamp);
-    return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+function showToast(message, type = 'success') {
+    const c = $('toastContainer');
+    if (!c) return;
+    const t = document.createElement('div');
+    t.className = `toast-custom ${type === 'success' ? 'success' : 'error'}`;
+    const i = document.createElement('i');
+    i.className = 'bi ' + (type === 'success' ? 'bi-check-circle-fill text-success' : 'bi-exclamation-triangle-fill text-danger');
+    const s = document.createElement('span');
+    s.className = 'toast-msg';
+    s.textContent = message;
+    t.append(i, s);
+    c.appendChild(t);
+    setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 300); }, 4000);
 }
 
-function getInvoiceNumber(pkg, userId, index) {
-    if (pkg.invoiceNumber) return pkg.invoiceNumber;
-    const shortId = (userId || "USER").substring(0, 8).toUpperCase();
-    const count = String(index + 1).padStart(4, '0');
-    return `INV-${shortId}-${count}`;
+// Same formula as the old page → existing invoice numbers stay the same
+function invoiceNumber(pkg, uid, index) {
+    if (pkg && pkg.invoiceNumber) return String(pkg.invoiceNumber);
+    const shortId = (uid || 'USER').substring(0, 8).toUpperCase();
+    return `INV-${shortId}-${String(index + 1).padStart(4, '0')}`;
 }
 
-function getMemberSince(userData) {
-    return userData.createdAt || userData.registrationDate || userData.joinDate || userData.timestamp || Date.now();
-}
+const STATUS = {
+    active: { label: 'Active', cls: 'active', icon: 'bi-clock' },
+    completed: { label: 'Completed', cls: 'completed', icon: 'bi-check-circle' },
+    refunded: { label: 'Refunded', cls: 'muted', icon: 'bi-arrow-counterclockwise' },
+    cancelled: { label: 'Cancelled', cls: 'muted', icon: 'bi-x-circle' },
+    failed: { label: 'Failed', cls: 'muted', icon: 'bi-x-circle' }
+};
 
-function getCompletionDate(pkg) {
-    if (pkg.completedDate) return pkg.completedDate;
-    if (pkg.completedAt) return pkg.completedAt;
-    if (pkg.completionDate) return pkg.completionDate;
-    const purchaseDate = pkg.purchaseDate || pkg.timestamp;
-    const planDays = pkg.planDays || 0;
-    if (purchaseDate && planDays > 0) return purchaseDate + (planDays * 24 * 60 * 60 * 1000);
-    return null;
-}
+const METHOD_LABEL = {
+    deposit: '100% Deposit Wallet',
+    referral: '100% Referral Wallet',
+    swap_deposit: '50% Swap + 50% Deposit',
+    swap_referral: '50% Swap + 50% Referral'
+};
 
-function getReleasedPercent(released, total) {
-    if (!total || total === 0) return 0;
-    return (released / total) * 100;
-}
-
-function getTimelineText(daysRemaining, progress) {
-    if (daysRemaining === 0) return '⏳ Completing today!';
-    if (daysRemaining <= 3) return `⏳ ${daysRemaining} day${daysRemaining > 1 ? 's' : ''} remaining`;
-    if (daysRemaining <= 7) return `📅 ${daysRemaining} days to go`;
-    if (progress > 75) return `🔥 ${progress.toFixed(0)}% completed`;
-    if (progress > 50) return `📈 ${progress.toFixed(0)}% released`;
-    return `🔒 ${daysRemaining} days remaining`;
-}
-
-function calculateEndDate(startDate, planDays) {
-    if (!startDate || !planDays) return null;
-    return startDate + (planDays * 24 * 60 * 60 * 1000);
-}
-
-function getDaysRemaining(endDate) {
-    if (!endDate) return 0;
+// Normalise one package record
+function normalise(key, p, index, uid) {
+    const status = String(p.status || 'active').toLowerCase();
+    const st = p.refunded === true ? 'refunded' : status;
+    const amount = num(p.totalAmount ?? p.usdtAmount);
+    const totalRND = num(p.totalRND);
+    const releasedRND = num(p.releasedRND);
+    const remainingRND = p.remainingRND !== undefined && p.remainingRND !== null
+        ? Math.max(0, num(p.remainingRND))
+        : Math.max(0, totalRND - releasedRND);
+    const planDays = num(p.planDays);
+    const start = toTime(p.purchaseDate || p.timestamp);
+    const end = start && planDays ? start + planDays * DAY : 0;
+    const completed = p.completedDate || p.completedAt || p.completionDate || (st === 'completed' ? end : 0);
     const now = Date.now();
-    const diff = endDate - now;
-    if (diff <= 0) return 0;
-    return Math.ceil(diff / (24 * 60 * 60 * 1000));
+    const daysPassed = start ? Math.max(0, Math.floor((now - start) / DAY)) : 0;
+    const daysLeft = st === 'active' && end ? Math.max(0, Math.ceil((end - now) / DAY)) : 0;
+    const progress = totalRND > 0 ? Math.min(100, (releasedRND / totalRND) * 100) : (st === 'completed' ? 100 : 0);
+    return {
+        key, index, st, amount, totalRND, releasedRND, remainingRND, planDays, start, end, completed,
+        daysPassed, daysLeft, progress,
+        planName: typeof p.planName === 'string' ? p.planName : 'Staking Package',
+        dailyRelease: num(p.dailyRelease),
+        bonusPercent: num(p.bonusPercent),
+        rate: num(p.rndPriceAtTime),
+        txId: p.txId ? String(p.txId) : '',
+        method: p.paymentMethod ? (METHOD_LABEL[p.paymentMethod] || String(p.paymentMethod)) : '',
+        paid: {
+            depositWallet: num(p.depositWalletPaid),
+            referralWallet: num(p.referralWalletPaid),
+            swapWallet: num(p.swapWalletPaid)
+        },
+        invoice: invoiceNumber(p, uid, index)
+    };
 }
 
-function getDaysPassed(startDate) {
-    if (!startDate) return 0;
-    const diff = Date.now() - startDate;
-    if (diff <= 0) return 0;
-    return Math.floor(diff / (24 * 60 * 60 * 1000));
-}
-
-function getPlanColor(planName) {
-    const colors = { '6 Months Plan': '#2ecc71', '12 Months Plan': '#fbbf24', '18 Months Plan': '#f472b6' };
-    return colors[planName] || '#2ecc71';
-}
-
-// Main Logic
-onAuthStateChanged(auth, async (user) => {
-    if (!user) {
-        window.location.href = 'login.html';
-        return;
+function totals(list) {
+    const t = { count: list.length, invested: 0, totalRND: 0, released: 0, locked: 0, active: 0, completed: 0 };
+    for (const p of list) {
+        if (!COUNTED.includes(p.st)) continue;
+        t.invested += p.amount;
+        t.totalRND += p.totalRND;
+        t.released += p.releasedRND;
+        t.locked += p.remainingRND;
+        if (p.st === 'active') t.active++; else t.completed++;
     }
+    t.pct = t.totalRND > 0 ? (t.released / t.totalRND) * 100 : 0;
+    return t;
+}
 
-    try {
-        const userSnap = await get(ref(db, 'users/' + user.uid));
-        if (!userSnap.exists()) {
-            window.location.href = 'dashboard.html';
-            return;
-        }
-        
-        const userData = userSnap.val();
-        const username = userData.username || userData.referralCode || 'USER';
-        const name = userData.name || 'User';
-        const uid = user.uid;
-        
-        document.getElementById('sidebarName').textContent = name;
-        document.getElementById('sidebarUserId').textContent = 'ID: ' + username.substring(0, 20) + '...';
-        document.getElementById('sidebarAvatar').textContent = name.charAt(0).toUpperCase();
-        
-        const badge = document.getElementById('referralBadge');
-        if (badge) badge.textContent = userData.totalReferrals || 0;
+// ============================================================
+// Render
+// ============================================================
+function packageCard(p) {
+    const s = STATUS[p.st] || { label: p.st, cls: 'muted', icon: 'bi-dash-circle' };
+    const paidRows = [['depositWallet', 'Deposit Wallet'], ['referralWallet', 'Referral Wallet'], ['swapWallet', 'Swap Wallet']]
+        .filter(([w]) => p.paid[w] > 0)
+        .map(([w, l]) => `<div class="pay-row"><span>${l}</span><b>${usd(p.paid[w])}</b></div>`).join('');
+    const endLabel = p.st === 'active' ? 'End Date' : (p.st === 'completed' ? 'Completed' : 'End Date');
+    const endVal = p.st === 'completed' ? fDate(p.completed) : fDate(p.end);
+    const timeline = p.st === 'active'
+        ? (p.daysLeft === 0 ? 'Completing today' : `${p.daysLeft} day${p.daysLeft > 1 ? 's' : ''} remaining`)
+        : (p.st === 'completed' ? 'All RND released' : s.label);
 
-        const packages = userData.packages || {};
-        const packageKeys = Object.keys(packages);
-        
-        if (packageKeys.length === 0) {
-            document.getElementById('invoiceContent').innerHTML = `
-                <div class="invoice-container">
-                    <div class="invoice-card">
-                        <div class="empty-state">
-                            <i class="bi bi-box-seam"></i>
-                            <h4>No Packages Found</h4>
-                            <p>You haven't purchased any staking packages yet.</p>
-                            <a href="buy-package.html" class="btn btn-primary-custom mt-3" style="background:linear-gradient(135deg, #2ecc71, #27ae60); border:none; color:#fff; padding:10px 24px; border-radius:12px; text-decoration:none; display:inline-block; font-weight:600;">
-                                <i class="bi bi-plus-circle me-1"></i> Buy Your First Package
-                            </a>
-                        </div>
-                    </div>
-                </div>
-            `;
-            return;
-        }
-
-        let totalInvested = 0;
-        let totalRNDReceived = 0;
-        let totalReleased = 0;
-        let totalLocked = 0;
-        let activePackages = 0;
-        let completedPackages = 0;
-
-        packageKeys.forEach(key => {
-            const pkg = packages[key];
-            if (pkg.status === 'active' || pkg.status === 'completed') {
-                totalInvested += (pkg.usdtAmount || 0);
-                totalRNDReceived += (pkg.totalRND || 0);
-                totalReleased += (pkg.releasedRND || 0);
-                const locked = (pkg.totalRND || 0) - (pkg.releasedRND || 0);
-                totalLocked += Math.max(0, locked);
-                if (pkg.status === 'active') activePackages++;
-                else completedPackages++;
-            }
-        });
-
-        const releasedPercent = getReleasedPercent(totalReleased, totalRNDReceived);
-        const memberSince = getMemberSince(userData);
-
-        let packagesHtml = '';
-        packageKeys.forEach((key, index) => {
-            const pkg = packages[key];
-            const isActive = pkg.status === 'active';
-            const totalRND = pkg.totalRND || 0;
-            const releasedRND = pkg.releasedRND || 0;
-            const remainingRND = pkg.remainingRND || 0;
-            const dailyRelease = pkg.dailyRelease || 0;
-            const planDays = pkg.planDays || 0;
-            const purchaseDate = pkg.purchaseDate || pkg.timestamp || Date.now();
-            const endDate = calculateEndDate(purchaseDate, planDays);
-            const daysRemaining = isActive ? getDaysRemaining(endDate) : 0;
-            const daysPassed = getDaysPassed(purchaseDate);
-            const progress = getReleasedPercent(releasedRND, totalRND);
-            const planColor = getPlanColor(pkg.planName);
-            const invoiceNumber = getInvoiceNumber(pkg, uid, index);
-            
-            const completionDate = getCompletionDate(pkg);
-            const completionDateStr = completionDate ? formatDateShort(completionDate) : 'Completed';
-            const timelineText = isActive ? getTimelineText(daysRemaining, progress) : '✅ Package completed successfully';
-            
-            let timelineHtml = '';
-            if (isActive) {
-                const progressPercent = progress / 100;
-                const lockPercent = 1 - progressPercent;
-                timelineHtml = `
-                    <div class="timeline-bar">
-                        <div class="segment lock" style="flex:${Math.max(lockPercent * 10, 0.5)};">🔒 ${timelineText}</div>
-                        <div class="segment release" style="flex:${Math.max(progressPercent * 10, 0.5)};">📈 ${progress.toFixed(1)}% Released</div>
-                    </div>
-                `;
-            } else {
-                timelineHtml = `
-                    <div class="timeline-bar">
-                        <div class="segment completed" style="flex:10;">✅ ${completionDateStr}</div>
-                    </div>
-                `;
-            }
-
-            packagesHtml += `
-                <div class="package-item">
-                    <div class="pkg-header">
-                        <div>
-                            <span class="pkg-name" style="color:${planColor};">${pkg.planName || 'Package'}</span>
-                            <span class="plan-badge ${!isActive ? 'completed' : ''} ms-2">${isActive ? '🟢 Active' : '🔵 Completed'}</span>
-                            <span class="status-badge ${isActive ? 'active' : 'completed'} ms-1">
-                                <i class="bi ${isActive ? 'bi-clock' : 'bi-check-circle'}"></i> ${isActive ? 'In Progress' : 'Completed'}
-                            </span>
-                            <span class="invoice-number-badge ms-2"><i class="bi bi-receipt me-1"></i>${invoiceNumber}</span>
-                        </div>
-                        <div><span style="font-size:0.7rem;color:#64748b;">#${key.substring(0, 8)}</span></div>
-                    </div>
-                    
-                    <div class="pkg-details">
-                        <div class="detail"><div class="val" style="color:#2ecc71;">$${(pkg.usdtAmount || 0).toFixed(2)}</div><div class="lbl">Investment</div></div>
-                        <div class="detail"><div class="val" style="color:#60a5fa;">${totalRND.toFixed(2)}</div><div class="lbl">Total RND</div></div>
-                        <div class="detail"><div class="val" style="color:#fbbf24;">${releasedRND.toFixed(2)}</div><div class="lbl">Released</div></div>
-                        <div class="detail"><div class="val" style="color:#a78bfa;">${remainingRND.toFixed(2)}</div><div class="lbl">Remaining</div></div>
-                        <div class="detail"><div class="val" style="color:#34d399;">${dailyRelease.toFixed(4)}</div><div class="lbl">Daily</div></div>
-                        <div class="detail"><div class="val" style="color:#f472b6;">${pkg.bonusPercent || 0}%</div><div class="lbl">Bonus</div></div>
-                        <div class="detail"><div class="val" style="color:#94a3c4;font-size:0.8rem;">${formatDateShort(purchaseDate)}</div><div class="lbl">Start Date</div></div>
-                        <div class="detail"><div class="val" style="color:${isActive ? '#fbbf24' : '#60a5fa'};font-size:0.8rem;">${isActive ? formatDateShort(endDate) : completionDateStr}</div><div class="lbl">${isActive ? 'End Date' : 'Completion'}</div></div>
-                        <div class="detail"><div class="val" style="color:#34d399;font-size:0.8rem;">${isActive ? daysPassed + ' days' : 'Done'}</div><div class="lbl">Passed</div></div>
-                        <div class="detail"><div class="val" style="color:#fbbf24;font-size:0.8rem;">${isActive ? daysRemaining + ' days' : '0'}</div><div class="lbl">Remaining</div></div>
-                    </div>
-                    
-                    ${timelineHtml}
-                    
-                    <div style="display:flex;justify-content:space-between;font-size:0.65rem;color:#64748b;margin-top:4px;flex-wrap:wrap;gap:4px;">
-                        <span>📊 ${progress.toFixed(1)}% Released</span>
-                        <span>${isActive ? '⏳ ' + daysRemaining + ' days' : '✅ All released'}</span>
-                        <span>💰 Rate: $${(pkg.rndPriceAtTime || 1).toFixed(4)}</span>
-                        <span>📅 ${planDays} Days</span>
-                    </div>
-                </div>
-            `;
-        });
-
-        document.getElementById('invoiceContent').innerHTML = `
-            <div class="invoice-container">
-                <div class="invoice-card">
-                    <div class="invoice-header">
-                        <div>
-                            <div class="brand"><i class="bi bi-currency-bitcoin"></i>RND Staking</div>
-                            <div style="font-size:0.7rem;color:#64748b;margin-top:4px;">
-                                <span class="invoice-number-screen">
-                                    <span class="invoice-number-badge"><i class="bi bi-receipt me-1"></i>Statement #${packageKeys.length > 0 ? getInvoiceNumber(packages[packageKeys[0]], uid, 0) : 'N/A'}</span>
-                                </span>
-                                <span class="invoice-number-print">
-                                    <span class="invoice-number-badge"><i class="bi bi-receipt me-1"></i>Statement #${packageKeys.length > 0 ? getInvoiceNumber(packages[packageKeys[0]], uid, 0) : 'N/A'}</span>
-                                </span>
-                            </div>
-                        </div>
-                        <div><span class="badge-domain"><i class="bi bi-check-circle-fill me-1"></i> staking.randigital.in</span></div>
-                    </div>
-
-                    <div class="d-flex justify-content-between align-items-start flex-wrap mb-3">
-                        <div>
-                            <div class="invoice-title">📄 Package Statement</div>
-                            <div class="invoice-sub">Complete history of all your staking packages</div>
-                        </div>
-                        <div class="text-end">
-                            <span style="font-size:0.85rem;color:#fff;font-weight:600;"><i class="bi bi-person me-1"></i> ${name}</span>
-                            <div style="font-size:0.7rem;color:#64748b;margin-top:2px;"><i class="bi bi-calendar me-1"></i> Generated: ${formatDate(Date.now())}</div>
-                        </div>
-                    </div>
-
-                    <div style="background:rgba(8,14,26,0.3);border-radius:12px;padding:12px 16px;margin-bottom:15px;border:1px solid rgba(255,255,255,0.06);">
-                        <div class="detail-row"><span class="detail-label">User Name</span><span class="detail-value highlight">${name}</span></div>
-                        <div class="detail-row"><span class="detail-label">User ID</span><span class="detail-value" style="font-family:monospace;color:#60a5fa;">${username}</span></div>
-                        <div class="detail-row"><span class="detail-label">Email</span><span class="detail-value">${userData.email || 'N/A'}</span></div>
-                        <div class="detail-row"><span class="detail-label">Member Since</span><span class="detail-value">${formatDate(memberSince)}</span></div>
-                    </div>
-
-                    <div class="summary-grid">
-                        <div class="summary-item"><div class="num green">${packageKeys.length}</div><div class="label">Total Packages</div></div>
-                        <div class="summary-item"><div class="num gold">$${totalInvested.toFixed(2)}</div><div class="label">Total Invested</div></div>
-                        <div class="summary-item"><div class="num blue">${totalRNDReceived.toFixed(2)}</div><div class="label">Total RND</div></div>
-                        <div class="summary-item"><div class="num purple">${totalReleased.toFixed(2)}</div><div class="label">Total Released</div></div>
-                    </div>
-
-                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin:10px 0 20px;">
-                        <div style="background:rgba(8,14,26,0.3);border-radius:10px;padding:10px;text-align:center;border:1px solid rgba(255,255,255,0.06);"><div style="font-size:1.2rem;font-weight:700;color:#2ecc71;">${activePackages}</div><div style="font-size:0.6rem;color:#94a3c4;">🟢 Active</div></div>
-                        <div style="background:rgba(8,14,26,0.3);border-radius:10px;padding:10px;text-align:center;border:1px solid rgba(255,255,255,0.06);"><div style="font-size:1.2rem;font-weight:700;color:#60a5fa;">${completedPackages}</div><div style="font-size:0.6rem;color:#94a3c4;">🔵 Completed</div></div>
-                        <div style="background:rgba(8,14,26,0.3);border-radius:10px;padding:10px;text-align:center;border:1px solid rgba(255,255,255,0.06);"><div style="font-size:1.2rem;font-weight:700;color:#a78bfa;">${totalLocked.toFixed(2)}</div><div style="font-size:0.6rem;color:#94a3c4;">🔒 Locked</div></div>
-                        <div style="background:rgba(8,14,26,0.3);border-radius:10px;padding:10px;text-align:center;border:1px solid rgba(255,255,255,0.06);"><div style="font-size:1.2rem;font-weight:700;color:#34d399;">${releasedPercent.toFixed(1)}%</div><div style="font-size:0.6rem;color:#94a3c4;">✅ Released %</div></div>
-                    </div>
-
-                    <div class="package-list">
-                        <h6 style="font-weight:700;color:#fff;margin-bottom:15px;"><i class="bi bi-box-seam text-success me-2"></i>Package Details (${packageKeys.length} packages)</h6>
-                        ${packagesHtml}
-                    </div>
-
-                    <div class="d-flex flex-wrap justify-content-between align-items-center mt-4">
-                        <div><span style="font-size:0.7rem;color:#64748b;"><i class="bi bi-shield-check me-1"></i> All data is secured and stored on Firebase</span></div>
-                        <div>
-                            <button class="btn-print" onclick="window.print()"><i class="bi bi-printer"></i> Print / PDF</button>
-                            <a href="dashboard.html" class="btn-outline-print ms-2"><i class="bi bi-arrow-left"></i> Back</a>
-                        </div>
-                    </div>
-
-                    <div class="footer-note">
-                        <i class="bi bi-info-circle me-1"></i> This is a system-generated statement of all your staking packages. Each package releases a fixed amount daily (totalRND / planDays). Release starts from the day after purchase. For any queries, please contact support.
-                    </div>
+    return `
+    <article class="inv-pkg card-glass" data-key="${esc(p.key)}" data-status="${esc(p.st)}">
+        <div class="inv-pkg-head">
+            <div class="inv-pkg-title">
+                <h3>${esc(p.planName)}</h3>
+                <div class="inv-tags">
+                    <span class="st-badge ${s.cls}"><i class="bi ${s.icon}"></i>${esc(s.label)}</span>
+                    <span class="inv-no"><i class="bi bi-receipt"></i>${esc(p.invoice)}</span>
                 </div>
             </div>
-        `;
+            <div class="inv-pkg-amt">${usd(p.amount)}<small>${rnd(p.totalRND)} RND</small></div>
+        </div>
 
+        <div class="inv-progress" role="progressbar" aria-valuenow="${p.progress.toFixed(0)}" aria-valuemin="0" aria-valuemax="100">
+            <div class="bar"><span style="width:${p.progress.toFixed(2)}%"></span></div>
+            <div class="bar-meta"><span>${p.progress.toFixed(1)}% released</span><span>${esc(timeline)}</span></div>
+        </div>
+
+        <div class="inv-details">
+            <div><span>Released</span><b class="c-gold">${rnd(p.releasedRND, 4)}</b></div>
+            <div><span>Remaining</span><b class="c-purple">${rnd(p.remainingRND, 4)}</b></div>
+            <div><span>Daily Release</span><b class="c-green">${rnd(p.dailyRelease, 4)}</b></div>
+            <div><span>Bonus</span><b>${p.bonusPercent}%</b></div>
+            <div><span>Start Date</span><b>${fDate(p.start)}</b></div>
+            <div><span>${endLabel}</span><b>${endVal}</b></div>
+            <div><span>Plan</span><b>${p.planDays || '—'} days</b></div>
+            <div><span>RND Rate</span><b>${p.rate ? '$' + p.rate.toFixed(4) : '—'}</b></div>
+        </div>
+
+        <div class="inv-foot">
+            <div class="inv-pay">
+                <div class="pay-title">Payment${p.method ? ' · ' + esc(p.method) : ''}</div>
+                ${paidRows || '<div class="pay-row"><span>Paid from wallet</span><b>' + usd(p.amount) + '</b></div>'}
+                <div class="pay-row muted"><span>Package ID</span><code>${esc(p.key)}</code></div>
+            </div>
+            <button type="button" class="btn-outline-custom inv-print-one" data-print="${esc(p.key)}"><i class="bi bi-printer"></i> Invoice PDF</button>
+        </div>
+    </article>`;
+}
+
+function renderList() {
+    const box = $('invPackages');
+    if (!box) return;
+    const f = state.filter;
+    const list = state.list.filter((p) => f === 'all' || (f === 'other' ? !COUNTED.includes(p.st) : p.st === f));
+    box.innerHTML = list.length
+        ? list.map(packageCard).join('')
+        : `<div class="card-glass state-box"><i class="bi bi-inbox"></i><p class="text-muted">No packages in this filter.</p></div>`;
+    document.querySelectorAll('.inv-filter button').forEach((b) => {
+        const on = b.dataset.filter === f;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    box.querySelectorAll('[data-print]').forEach((b) => b.addEventListener('click', () => printOne(b.dataset.print)));
+}
+
+function render() {
+    const u = state.user;
+    const t = totals(state.list);
+    const name = u.name || 'User';
+    const memberSince = u.createdAt || u.registrationDate || u.joinDate;
+    const hasOther = state.list.some((p) => !COUNTED.includes(p.st));
+
+    $('invoiceContent').innerHTML = `
+    <section class="inv-statement card-glass" id="invStatement">
+        <div class="inv-brand-row">
+            <div class="inv-brand"><span class="logo">R</span><div><b>RND Staking</b><small>staking.randigital.in</small></div></div>
+            <div class="inv-doc"><b><span class="t-all">Package Statement</span><span class="t-one">Package Invoice</span></b><small>Generated ${esc(fDateTime(Date.now()))}</small></div>
+        </div>
+        <div class="inv-holder">
+            <div><span>Account Holder</span><b>${esc(name)}</b></div>
+            <div><span>User ID</span><code>${esc(state.uid)}</code></div>
+            <div><span>Email</span><b>${esc(u.email || '—')}</b></div>
+            <div><span>Member Since</span><b>${esc(fDate(memberSince))}</b></div>
+        </div>
+        <div class="inv-summary">
+            <div><span>Total Invested</span><b class="c-green">${usd(t.invested)}</b></div>
+            <div><span>Total RND</span><b class="c-blue">${rnd(t.totalRND)}</b></div>
+            <div><span>Released</span><b class="c-gold">${rnd(t.released)}</b></div>
+            <div><span>Locked</span><b class="c-purple">${rnd(t.locked)}</b></div>
+            <div><span>Active / Completed</span><b>${t.active} / ${t.completed}</b></div>
+            <div><span>Released %</span><b>${t.pct.toFixed(1)}%</b></div>
+        </div>
+        <p class="inv-note">Totals include only active and completed packages. Each package releases a fixed amount of RND every day (total RND ÷ plan days), starting the day after purchase.</p>
+    </section>
+
+    <div class="inv-toolbar no-print">
+        <div class="inv-filter" role="group" aria-label="Filter packages">
+            <button type="button" data-filter="all">All <span>${state.list.length}</span></button>
+            <button type="button" data-filter="active">Active <span>${t.active}</span></button>
+            <button type="button" data-filter="completed">Completed <span>${t.completed}</span></button>
+            ${hasOther ? `<button type="button" data-filter="other">Other <span>${state.list.filter((p) => !COUNTED.includes(p.st)).length}</span></button>` : ''}
+        </div>
+        <button type="button" class="btn-primary-custom" id="printAllBtn"><i class="bi bi-printer"></i> Print Statement / PDF</button>
+    </div>
+
+    <section class="inv-list" id="invPackages"></section>`;
+
+    document.querySelectorAll('.inv-filter button').forEach((b) => b.addEventListener('click', () => { state.filter = b.dataset.filter; renderList(); }));
+    $('printAllBtn').addEventListener('click', () => {
+        state.filter = 'all';
+        renderList();
+        document.body.classList.remove('print-one');
+        window.print();
+    });
+    renderList();
+}
+
+function printOne(key) {
+    if (!state.list.some((p) => p.key === key)) return;
+    if (state.filter !== 'all') { state.filter = 'all'; renderList(); }
+    document.querySelectorAll('.inv-pkg').forEach((el) => el.classList.toggle('print-target', el.dataset.key === key));
+    document.body.classList.add('print-one');
+    window.print();
+}
+window.addEventListener('afterprint', () => {
+    document.body.classList.remove('print-one');
+    document.querySelectorAll('.print-target').forEach((el) => el.classList.remove('print-target'));
+});
+
+function renderEmpty() {
+    $('invoiceContent').innerHTML = `
+    <div class="card-glass state-box">
+        <i class="bi bi-box-seam"></i>
+        <h4>No packages yet</h4>
+        <p class="text-muted">Your package invoices will appear here after your first purchase.</p>
+        <a href="buy-package.html" class="btn-primary-custom"><i class="bi bi-plus-circle"></i> Buy Your First Package</a>
+    </div>`;
+}
+
+function fillSidebar() {
+    const u = state.user;
+    const name = u.name || 'User';
+    if ($('sidebarName')) $('sidebarName').textContent = name;
+    if ($('sidebarUserId')) $('sidebarUserId').textContent = 'ID: ' + state.uid;
+    if ($('sidebarAvatar')) $('sidebarAvatar').textContent = (String(name).trim().charAt(0) || 'U').toUpperCase();
+    const badge = $('referralBadge');
+    if (badge) badge.textContent = num((u.teamStructure || {}).level1) || num(u.totalReferrals);
+}
+
+// ============================================================
+// Init
+// ============================================================
+let started = false;
+onAuthStateChanged(auth, async (user) => {
+    if (!user) { window.location.replace('login.html'); return; }
+    if (started) return;
+    started = true;
+    state.uid = user.uid;
+    try {
+        const [pkgSnap, ...snaps] = await Promise.all([
+            get(ref(db, `users/${user.uid}/packages`)),
+            ...FIELDS.map((f) => get(ref(db, `users/${user.uid}/${f}`)))
+        ]);
+        if (!snaps.some((s) => s.exists()) && !pkgSnap.exists()) { window.location.replace('dashboard.html'); return; }
+        FIELDS.forEach((f, i) => { state.user[f] = snaps[i].val(); });
+        if (!state.user.email) state.user.email = user.email || '';
+        if (state.user.banned === true || state.user.banned === 'true') {
+            showToast('Your account is blocked. Please contact support.', 'error');
+            try { await signOut(auth); } catch (_) {}
+            setTimeout(() => window.location.replace('login.html'), 1500);
+            return;
+        }
+        fillSidebar();
+
+        const pkgs = pkgSnap.val() || {};
+        const keys = Object.keys(pkgs);           // same order as old page → same invoice numbers
+        state.list = keys
+            .map((k, i) => (pkgs[k] && typeof pkgs[k] === 'object') ? normalise(k, pkgs[k], i, user.uid) : null)
+            .filter(Boolean)
+            .sort((a, b) => b.start - a.start);   // newest first on screen
+
+        if (!state.list.length) { renderEmpty(); return; }
+        render();
     } catch (error) {
         console.error('Error loading invoice:', error);
-        document.getElementById('invoiceContent').innerHTML = `
-            <div class="text-center py-5">
-                <i class="bi bi-exclamation-triangle text-danger fs-1 d-block mb-3"></i>
-                <h4>Error Loading Page</h4>
-                <p class="text-muted">${error.message || 'Please check your internet connection.'}</p>
-                <button class="btn btn-primary-custom mt-3" onclick="location.reload()">Refresh</button>
-            </div>
-        `;
+        $('invoiceContent').innerHTML = `
+        <div class="card-glass state-box">
+            <i class="bi bi-wifi-off"></i>
+            <h4>Could not load your statement</h4>
+            <p class="text-muted">Please check your internet connection.</p>
+            <button type="button" class="btn-primary-custom" onclick="location.reload()"><i class="bi bi-arrow-clockwise"></i> Retry</button>
+        </div>`;
     }
 });
+
+// ============================================================
+// App shell
+// ============================================================
+(function setupShell() {
+    const panel = $('sidebarPanel'), overlay = $('sidebarOverlay'), toggle = $('sidebarToggle');
+    const open = () => { panel?.classList.add('open'); overlay?.classList.add('active'); toggle?.setAttribute('aria-expanded', 'true'); document.body.style.overflow = 'hidden'; };
+    const close = () => { panel?.classList.remove('open'); overlay?.classList.remove('active'); toggle?.setAttribute('aria-expanded', 'false'); document.body.style.overflow = ''; };
+    toggle?.addEventListener('click', open);
+    $('bottomMenuBtn')?.addEventListener('click', open);
+    $('sidebarClose')?.addEventListener('click', close);
+    overlay?.addEventListener('click', close);
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+    window.addEventListener('resize', () => { if (window.innerWidth > 991) close(); });
+    $('logoutBtnSidebar')?.addEventListener('click', async (e) => {
+        e.preventDefault();
+        try { await signOut(auth); } catch (err) { console.error('Logout error:', err); }
+        window.location.replace('login.html');
+    });
+})();
+
+const offConn = onValue(ref(db, '.info/connected'), (snap) => {
+    const el = $('liveIndicator');
+    if (!el) return;
+    const online = snap.val() === true;
+    el.classList.toggle('offline', !online);
+    const t = el.querySelector('.live-text');
+    if (t) t.textContent = online ? 'Live' : 'Offline';
+});
+window.addEventListener('pagehide', () => { try { offConn(); } catch (_) {} });
