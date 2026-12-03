@@ -1,20 +1,43 @@
-import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
-import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
-import { getDatabase, ref, get, onValue, runTransaction } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
+// ============================================================
+// RND STAKING - SWAP.JS (v3, 2026 redesign)
+// ============================================================
+// NEW RULE: every swap credits the new SWAP WALLET (users/{uid}/swapWallet).
+// It no longer credits Deposit Wallet or Referral Wallet.
+//
+// What changed vs. v2:
+// - Destination is fixed to swapWallet (USDT only).
+// - ONE atomic write: RND deducted + Swap Wallet credited + transaction
+//   saved together (all or nothing). The database rules reject any write
+//   that would make rndWallet negative, so two tabs / double clicks can
+//   never spend the same RND twice.
+// - Rate: same PancakeSwap V3 quoter (same contracts and fee tiers).
+//   If the live rate fails, the admin rate (settings/rate) is used and
+//   clearly marked. The old hard-coded fallback of $0.95 is REMOVED -
+//   if no rate is available, swapping is disabled.
+// - The rate is refreshed before locking if it is older than 90 seconds.
+// - Firebase cost: no more full user downloads or a listener on the
+//   whole user record. Only rndWallet + swapWallet are listened to.
+// - In-page confirmation dialog instead of a browser popup.
+// - Same app shell (sidebar / mobile menu) as the dashboard.
+// ============================================================
+
+import { initializeApp } from "firebase/app";
+import { getAuth, onAuthStateChanged, signOut } from "firebase/auth";
+import { getDatabase, ref, get, onValue, update, increment } from "firebase/database";
 import { ethers } from "https://cdn.jsdelivr.net/npm/ethers@5.7.2/dist/ethers.esm.min.js";
 
 // ============================================================
-// FIREBASE CONFIG
+// FIREBASE CONFIG (unchanged)
 // ============================================================
 const firebaseConfig = {
-  apiKey: "AIzaSyAz-TLmOhiy-_vHHmIjW8gyIOqTR_PT9o0",
-  authDomain: "rnd2-70080.firebaseapp.com",
-  databaseURL: "https://rnd2-70080-default-rtdb.asia-southeast1.firebasedatabase.app",
-  projectId: "rnd2-70080",
-  storageBucket: "rnd2-70080.firebasestorage.app",
-  messagingSenderId: "468625887938",
-  appId: "1:468625887938:web:5cb4ddbcf31b6fc0a4615b",
-  measurementId: "G-ELVJD5NQKB"
+    apiKey: "AIzaSyAz-TLmOhiy-_vHHmIjW8gyIOqTR_PT9o0",
+    authDomain: "rnd2-70080.firebaseapp.com",
+    databaseURL: "https://rnd2-70080-default-rtdb.asia-southeast1.firebasedatabase.app",
+    projectId: "rnd2-70080",
+    storageBucket: "rnd2-70080.firebasestorage.app",
+    messagingSenderId: "468625887938",
+    appId: "1:468625887938:web:5cb4ddbcf31b6fc0a4615b",
+    measurementId: "G-ELVJD5NQKB"
 };
 
 const app = initializeApp(firebaseConfig);
@@ -22,12 +45,14 @@ const auth = getAuth(app);
 const db = getDatabase(app);
 
 // ============================================================
-// CONSTANTS
+// CONSTANTS (contracts unchanged)
 // ============================================================
+const DEST_WALLET = 'swapWallet';
 const DEST_CURRENCY = 'USDT';
 const RATE_REFRESH_MS = 30000;
+const RATE_MAX_AGE_MS = 90000;
+const TIMEZONE = 'Asia/Kolkata';
 
-// 🔥 Multiple RPC fallback
 const BSC_RPCS = [
     "https://bsc-dataseed.binance.org/",
     "https://bsc-dataseed1.defibit.io/",
@@ -35,106 +60,183 @@ const BSC_RPCS = [
     "https://rpc.ankr.com/bsc",
     "https://bsc.publicnode.com"
 ];
-
 const QUOTER_V2 = "0xB048Bbc1Ee6b733FFfCFb9e9CeF7375518e25997";
 const RND_TOKEN = "0xcF1FbF18bE9202865bcf88E6349B9D207F75942d";
 const USDT_TOKEN = "0x55d398326f99059fF775485246999027B3197955";
 const WBNB_TOKEN = "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c";
-
 const FEE_TIERS = [100, 500, 2500, 10000];
 
 // ============================================================
 // STATE
 // ============================================================
 let currentUserId = null;
+let serverOffset = 0;
 let liveRate = 0;
 let rateReady = false;
 let isFallbackRate = false;
+let rateFetchedAt = 0;
 let rateFetchSeq = 0;
 let walletReady = false;
 let isConnected = true;
 let rndBalance = 0;
+let swapBalance = 0;
 let swapInProgress = false;
 let uiInitialized = false;
 let rateTimer = null;
-let balanceListenerOff = null;
-
-// 🔒 Rate lock state
-let rateLocked = false;
-let lockedRate = 0;
-let lockedAmount = 0;
-let lockedDestWallet = null;
-let lockedUsdtPreview = 0;
+let liveUnsubs = [];
+let cachedProvider = null;
+let pending = null; // locked swap waiting for confirmation
 
 // ============================================================
-// DOM HELPERS
+// HELPERS
 // ============================================================
 const $ = (id) => document.getElementById(id);
 function setText(id, text) { const el = $(id); if (el) el.textContent = text; }
 
-// ============================================================
-// UTILITIES
-// ============================================================
-function showToast(message, type = 'success') {
-    const container = $('toastContainer');
-    if (!container) { if (type !== 'success') alert(message); return; }
-    const toast = document.createElement('div');
-    toast.className = `toast-custom ${type}`;
-    const icon = document.createElement('i');
-    icon.className = 'bi ' + (type === 'success' ? 'bi-check-circle-fill text-success' : 'bi-exclamation-triangle-fill text-danger');
-    const text = document.createElement('span');
-    text.textContent = message;
-    toast.append(icon, text);
-    container.appendChild(toast);
-    setTimeout(() => {
-        toast.style.opacity = '0';
-        toast.style.transform = 'translateX(100%)';
-        toast.style.transition = 'all 0.3s';
-        setTimeout(() => toast.remove(), 300);
-    }, 4500);
+function num(v) { const n = Number(v); return Number.isFinite(n) ? n : 0; }
+function roundTo(value, precision) {
+    const f = Math.pow(10, precision);
+    return Math.round((num(value) + Number.EPSILON) * f) / f;
 }
+function floorTo(value, precision) {
+    const f = Math.pow(10, precision);
+    return Math.floor(num(value) * f + 1e-9) / f;
+}
+const fmt = (v, dp) => num(v).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
+const fmtRnd = (n) => fmt(n, 4) + ' RND';
+const fmtUsdt = (n) => fmt(n, 2) + ' ' + DEST_CURRENCY;
 
-function getTodayDate() {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+function serverNow() { return Date.now() + serverOffset; }
+function todayKey() {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(serverNow()));
 }
 
 function generateTxId() {
     const rand = (window.crypto && crypto.randomUUID)
         ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
-        : Math.random().toString(36).slice(2, 12);
+        : Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 8);
     return 'swap_' + Date.now() + '_' + rand;
 }
 
-function roundTo(value, precision) {
-    const f = Math.pow(10, precision);
-    return Math.round((value + Number.EPSILON) * f) / f;
+function showToast(message, type = 'success') {
+    const container = $('toastContainer');
+    if (!container) return;
+    const icons = {
+        success: 'bi-check-circle-fill text-success',
+        error: 'bi-exclamation-triangle-fill text-danger',
+        info: 'bi-info-circle-fill text-info',
+        warning: 'bi-exclamation-circle-fill text-warning'
+    };
+    const kind = icons[type] ? type : 'info';
+    const toast = document.createElement('div');
+    toast.className = `toast-custom ${kind}`;
+    toast.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+    const icon = document.createElement('i');
+    icon.className = 'bi ' + icons[kind];
+    const text = document.createElement('span');
+    text.className = 'toast-msg';
+    text.textContent = String(message);
+    toast.append(icon, text);
+    while (container.children.length >= 3) container.firstElementChild.remove();
+    container.appendChild(toast);
+    setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateX(30px)';
+        setTimeout(() => toast.remove(), 300);
+    }, 4500);
 }
-
-function fmtRnd(n) { return Number(n || 0).toFixed(4) + ' RND'; }
-function fmtUsdt(n) { return Number(n || 0).toFixed(2) + ' ' + DEST_CURRENCY; }
 
 function isOnline() {
     return typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
 }
 
+async function readSmall(path) {
+    const snap = await get(ref(db, path));
+    return snap.exists() ? snap.val() : null;
+}
+
+function initServerOffset() {
+    return new Promise((resolve) => {
+        let done = false;
+        const finish = () => { if (!done) { done = true; resolve(); } };
+        const off = onValue(ref(db, '.info/serverTimeOffset'), (snap) => {
+            serverOffset = num(snap.val());
+            finish();
+            setTimeout(() => { try { off(); } catch (_) { /* ignore */ } }, 0);
+        }, finish);
+        setTimeout(finish, 4000);
+    });
+}
+
+// ============================================================
+// APP SHELL (sidebar / menu / logout / connection)
+// ============================================================
+const sidebarPanel = $('sidebarPanel');
+const sidebarOverlay = $('sidebarOverlay');
+const sidebarToggle = $('sidebarToggle');
+function openSidebar() {
+    sidebarPanel?.classList.add('open');
+    sidebarOverlay?.classList.add('active');
+    sidebarToggle?.setAttribute('aria-expanded', 'true');
+    document.body.style.overflow = 'hidden';
+}
+function closeSidebar() {
+    sidebarPanel?.classList.remove('open');
+    sidebarOverlay?.classList.remove('active');
+    sidebarToggle?.setAttribute('aria-expanded', 'false');
+    document.body.style.overflow = '';
+}
+sidebarToggle?.addEventListener('click', openSidebar);
+$('bottomMenuBtn')?.addEventListener('click', openSidebar);
+$('sidebarClose')?.addEventListener('click', closeSidebar);
+sidebarOverlay?.addEventListener('click', closeSidebar);
+window.addEventListener('resize', () => { if (window.innerWidth > 991) closeSidebar(); });
+$('logoutBtnSidebar')?.addEventListener('click', async (e) => {
+    e.preventDefault();
+    detachLive();
+    try { await signOut(auth); } catch (_) { /* ignore */ }
+    window.location.replace('login.html');
+});
+
+onValue(ref(db, '.info/connected'), (snap) => {
+    isConnected = snap.val() === true;
+    const el = $('liveIndicator');
+    if (el) {
+        el.classList.toggle('offline', !isConnected);
+        const t = el.querySelector('.live-text');
+        if (t) t.textContent = isConnected ? 'Live' : 'Offline';
+    }
+    refreshButtonState();
+});
+window.addEventListener('online', refreshButtonState);
+window.addEventListener('offline', refreshButtonState);
+
 // ============================================================
 // VALIDATION
 // ============================================================
 function validateAmount(raw) {
-    const amount = parseFloat(raw);
     if (raw === '' || raw === null || raw === undefined) return { ok: false, amount: 0, error: null };
+    const amount = parseFloat(raw);
     if (!isFinite(amount) || amount <= 0) return { ok: false, amount: 0, error: 'Enter a valid amount' };
     if (Math.abs(roundTo(amount, 4) - amount) > 1e-9) return { ok: false, amount, error: 'Maximum 4 decimals allowed' };
-    if (rateReady && roundTo(amount * liveRate, 2) <= 0) return { ok: false, amount, error: 'Amount too small' };
-    if (walletReady && amount > rndBalance) return { ok: false, amount, error: 'Insufficient RND balance' };
-    return { ok: true, amount, error: null };
+    if (rateReady && roundTo(amount * liveRate, 2) < 0.01) return { ok: false, amount, error: 'Amount too small (minimum 0.01 USDT)' };
+    if (walletReady && amount > rndBalance + 1e-9) return { ok: false, amount, error: 'Insufficient RND balance' };
+    return { ok: true, amount: roundTo(amount, 4), error: null };
 }
 
 // ============================================================
-// RPC HELPER (Multi-fallback)
+// LIVE RATE (PancakeSwap V3 quoter, same as before)
 // ============================================================
 async function getHealthyProvider() {
+    if (cachedProvider) {
+        try {
+            const bn = await Promise.race([
+                cachedProvider.getBlockNumber(),
+                new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 4000))
+            ]);
+            if (bn > 0) return cachedProvider;
+        } catch (_) { cachedProvider = null; }
+    }
     for (const rpc of BSC_RPCS) {
         try {
             const p = new ethers.providers.StaticJsonRpcProvider(rpc, 56);
@@ -142,383 +244,286 @@ async function getHealthyProvider() {
                 p.getBlockNumber(),
                 new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 4000))
             ]);
-            if (blockNum > 0) return p;
-        } catch (e) {
-            // next RPC
-        }
+            if (blockNum > 0) { cachedProvider = p; return p; }
+        } catch (_) { /* next RPC */ }
     }
     throw new Error('All RPCs failed');
 }
 
-// ============================================================
-// ✅ FIXED: fetchLiveRate with sequence guard (ignore stale)
-// ============================================================
-async function fetchLiveRate() {
-    // 🔒 अगर rate lock हो चुका है, तो background update से liveRate बदलो, 
-    // लेकिन lockedRate पर कोई असर नहीं
-    const mySeq = ++rateFetchSeq;
+async function quoteFromPancake() {
+    const provider = await getHealthyProvider();
+    const quoterAbi = [
+        "function quoteExactInputSingle((address tokenIn, address tokenOut, uint256 amountIn, uint24 fee, uint160 sqrtPriceLimitX96)) external returns (uint256 amountOut, uint160 sqrtPriceX96After, uint32 initializedTicksCrossed, uint256 gasEstimate)"
+    ];
+    const quoter = new ethers.Contract(QUOTER_V2, quoterAbi, provider);
+    const amountIn = ethers.utils.parseUnits("1", 18);
 
-    try {
-        const provider = await getHealthyProvider();
-        if (mySeq !== rateFetchSeq) return false; // stale
-
-        const quoterAbi = [
-            "function quoteExactInputSingle((address tokenIn, address tokenOut, uint256 amountIn, uint24 fee, uint160 sqrtPriceLimitX96)) external returns (uint256 amountOut, uint160 sqrtPriceX96After, uint32 initializedTicksCrossed, uint256 gasEstimate)"
-        ];
-        const quoter = new ethers.Contract(QUOTER_V2, quoterAbi, provider);
-        const amountIn = ethers.utils.parseUnits("1", 18);
-
-        let foundRate = 0;
-
-        // Direct RND → USDT
-        for (const fee of FEE_TIERS) {
-            try {
-                const params = {
-                    tokenIn: RND_TOKEN,
-                    tokenOut: USDT_TOKEN,
-                    amountIn: amountIn,
-                    fee: fee,
-                    sqrtPriceLimitX96: 0
-                };
-                const result = await quoter.callStatic.quoteExactInputSingle(params);
-                if (result.amountOut > 0) {
-                    foundRate = parseFloat(ethers.utils.formatUnits(result.amountOut, 18));
-                    break;
-                }
-            } catch (e) { /* try next fee */ }
-        }
-
-        // Fallback: RND → WBNB → USDT
-        if (foundRate === 0) {
-            for (const fee of FEE_TIERS) {
-                try {
-                    const params1 = {
-                        tokenIn: RND_TOKEN,
-                        tokenOut: WBNB_TOKEN,
-                        amountIn: amountIn,
-                        fee: fee,
-                        sqrtPriceLimitX96: 0
-                    };
-                    const res1 = await quoter.callStatic.quoteExactInputSingle(params1);
-                    const wbnbOut = ethers.utils.formatUnits(res1.amountOut, 18);
-
-                    if (parseFloat(wbnbOut) > 0) {
-                        const params2 = {
-                            tokenIn: WBNB_TOKEN,
-                            tokenOut: USDT_TOKEN,
-                            amountIn: ethers.utils.parseUnits(wbnbOut, 18),
-                            fee: 500,
-                            sqrtPriceLimitX96: 0
-                        };
-                        const res2 = await quoter.callStatic.quoteExactInputSingle(params2);
-                        foundRate = parseFloat(ethers.utils.formatUnits(res2.amountOut, 18));
-                        break;
-                    }
-                } catch (e) { /* try next fee */ }
+    // Direct RND → USDT
+    for (const fee of FEE_TIERS) {
+        try {
+            const r = await quoter.callStatic.quoteExactInputSingle({ tokenIn: RND_TOKEN, tokenOut: USDT_TOKEN, amountIn, fee, sqrtPriceLimitX96: 0 });
+            if (r.amountOut.gt(0)) return parseFloat(ethers.utils.formatUnits(r.amountOut, 18));
+        } catch (_) { /* next fee */ }
+    }
+    // RND → WBNB → USDT
+    for (const fee of FEE_TIERS) {
+        try {
+            const r1 = await quoter.callStatic.quoteExactInputSingle({ tokenIn: RND_TOKEN, tokenOut: WBNB_TOKEN, amountIn, fee, sqrtPriceLimitX96: 0 });
+            if (r1.amountOut.gt(0)) {
+                const r2 = await quoter.callStatic.quoteExactInputSingle({ tokenIn: WBNB_TOKEN, tokenOut: USDT_TOKEN, amountIn: r1.amountOut, fee: 500, sqrtPriceLimitX96: 0 });
+                const v = parseFloat(ethers.utils.formatUnits(r2.amountOut, 18));
+                if (v > 0) return v;
             }
-        }
+        } catch (_) { /* next fee */ }
+    }
+    throw new Error('No pool found');
+}
 
-        if (mySeq !== rateFetchSeq) return false; // stale
-
-        if (foundRate > 0 && isFinite(foundRate)) {
-            liveRate = foundRate;
+async function fetchLiveRate() {
+    const mySeq = ++rateFetchSeq;
+    try {
+        const rate = await quoteFromPancake();
+        if (mySeq !== rateFetchSeq) return rateReady;
+        if (rate > 0 && isFinite(rate)) {
+            liveRate = rate;
             rateReady = true;
             isFallbackRate = false;
+            rateFetchedAt = Date.now();
             return true;
         }
-
-        throw new Error('No pool found');
-
+        throw new Error('Invalid rate');
     } catch (err) {
-        console.warn('Pancake rate fetch failed, using fallback:', err);
-
-        // Firebase fallback rate
+        console.warn('PancakeSwap rate failed, trying admin rate:', err && err.message);
         try {
-            const snap = await get(ref(db, 'settings/rate'));
-            const val = snap.exists() ? Number(snap.val()) : 0;
-            if (mySeq !== rateFetchSeq) return false;
-            liveRate = (isFinite(val) && val > 0) ? val : 0.95;
-            rateReady = true;
-            isFallbackRate = true;
-            return true;
-        } catch (fbErr) {
-            if (mySeq !== rateFetchSeq) return false;
-            liveRate = 0.95;
-            rateReady = true;
-            isFallbackRate = true;
-            return true;
-        }
+            const val = num(await readSmall('settings/rate'));
+            if (mySeq !== rateFetchSeq) return rateReady;
+            if (val > 0) {
+                liveRate = val;
+                rateReady = true;
+                isFallbackRate = true;
+                rateFetchedAt = Date.now();
+                return true;
+            }
+        } catch (_) { /* no rate */ }
+        if (mySeq !== rateFetchSeq) return rateReady;
+        // No safe rate → disable swapping (old code used a fixed $0.95 here)
+        liveRate = 0;
+        rateReady = false;
+        isFallbackRate = false;
+        return false;
     }
 }
 
 // ============================================================
-// UI RENDER
+// UI
 // ============================================================
 function refreshButtonState() {
     const btn = $('swapBtn');
     if (!btn) return;
-
     if (swapInProgress) {
         btn.disabled = true;
-        btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Swapping...';
+        btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Swapping...';
         return;
     }
-
-    if (rateLocked) {
+    if (pending) {
         btn.disabled = true;
-        btn.innerHTML = '<i class="bi bi-lock-fill me-2"></i>Confirming...';
+        btn.innerHTML = '<i class="bi bi-lock-fill"></i> Rate locked - confirm';
         return;
     }
-
-    btn.disabled = !(rateReady && walletReady && isConnected);
-    btn.innerHTML = '<i class="bi bi-arrow-left-right me-2"></i>Swap Now';
+    const check = validateAmount($('swapAmount')?.value || '');
+    const online = isConnected && isOnline();
+    btn.disabled = !(rateReady && walletReady && online && check.ok);
+    if (!rateReady) btn.innerHTML = '<i class="bi bi-hourglass-split"></i> Waiting for rate...';
+    else if (!online) btn.innerHTML = '<i class="bi bi-wifi-off"></i> Offline';
+    else btn.innerHTML = '<i class="bi bi-arrow-left-right"></i> Swap Now';
 }
 
 function updateRatePreview() {
-    const amountInput = $('swapAmount');
-    const raw = amountInput ? amountInput.value : '';
+    const raw = $('swapAmount')?.value || '';
     const check = validateAmount(raw);
 
-    // Rate display
     if (rateReady) {
-        setText('liveRate', '$' + liveRate.toFixed(4));
-
-        // Fallback warning badge
-        const warnEl = $('rateWarning');
-        if (warnEl) {
-            warnEl.style.display = isFallbackRate ? 'block' : 'none';
-            warnEl.textContent = isFallbackRate ? '⚠️ Estimated rate (live unavailable)' : '';
-        }
+        setText('liveRate', '$' + liveRate.toFixed(4) + ' per RND');
+        setText('rateChipValue', '1 RND = $' + liveRate.toFixed(4));
+        setText('rateSource', isFallbackRate ? 'Admin rate (estimated)' : 'PancakeSwap live');
     } else {
         setText('liveRate', '--');
+        setText('rateSource', 'Unavailable');
+    }
+    const warn = $('rateWarning');
+    if (warn) {
+        const msg = !rateReady ? 'Live rate is not available right now. Swapping is paused - please try again shortly.'
+            : isFallbackRate ? 'Live rate unavailable - using the estimated admin rate.' : '';
+        warn.textContent = msg;
+        warn.style.display = msg ? 'block' : 'none';
     }
 
-    // Receive preview
+    const out = $('youReceive');
     if (check.ok && rateReady) {
         const receive = roundTo(check.amount * liveRate, 2);
-        setText('youReceive', fmtUsdt(receive));
+        if (out) { out.textContent = fmt(receive, 2); out.classList.remove('muted'); }
+        setText('youReceiveRow', fmtUsdt(receive));
     } else {
-        setText('youReceive', '--');
+        if (out) { out.textContent = '0.00'; out.classList.add('muted'); }
+        setText('youReceiveRow', '--');
     }
 
-    // Error
     const errEl = $('swapError');
     if (errEl) {
         errEl.textContent = check.error || '';
         errEl.style.display = check.error ? 'block' : 'none';
     }
+    refreshButtonState();
 }
 
-function renderWallets(data) {
-    setText('rndWalletValue', fmtRnd(data.rndWallet));
-    setText('depositWalletValue', fmtUsdt(data.depositWallet));
-    setText('referralWalletValue', fmtUsdt(data.referralWallet));
+function renderBalances() {
+    setText('rndWalletValue', fmtRnd(rndBalance));
+    setText('rndBalanceInline', fmt(rndBalance, 4));
+    setText('swapWalletValue', fmtUsdt(swapBalance));
 }
 
 // ============================================================
-// LOAD WALLETS (with real-time listener)
+// WALLET LISTENERS (2 tiny nodes only)
 // ============================================================
-async function loadWallets() {
-    try {
-        const snap = await get(ref(db, 'users/' + currentUserId));
-        if (!snap.exists()) {
-            showToast('❌ User data not found', 'error');
-            return false;
-        }
-        const data = snap.val();
-        rndBalance = Number(data.rndWallet || 0);
+function attachLive(uid) {
+    detachLive();
+    liveUnsubs.push(onValue(ref(db, `users/${uid}/rndWallet`), (s) => {
+        rndBalance = roundTo(s.exists() ? s.val() : 0, 8);
         walletReady = true;
-        renderWallets(data);
-        return true;
-    } catch (err) {
-        console.error('Load wallet error:', err);
-        showToast('❌ Failed to load wallet', 'error');
-        return false;
-    }
+        renderBalances();
+        updateRatePreview();
+    }, (err) => console.warn('rndWallet listener:', err)));
+    liveUnsubs.push(onValue(ref(db, `users/${uid}/swapWallet`), (s) => {
+        swapBalance = roundTo(s.exists() ? s.val() : 0, 2);
+        renderBalances();
+    }, (err) => console.warn('swapWallet listener:', err)));
 }
-
-function setupBalanceListener(uid) {
-    if (balanceListenerOff) { balanceListenerOff(); balanceListenerOff = null; }
-    balanceListenerOff = onValue(ref(db, 'users/' + uid), (snapshot) => {
-        if (!snapshot.exists()) return;
-        const data = snapshot.val();
-        rndBalance = Number(data.rndWallet || 0);
-        renderWallets(data);
-    }, (err) => console.error('Balance listener error:', err));
+function detachLive() {
+    liveUnsubs.forEach((off) => { try { off(); } catch (_) { /* ignore */ } });
+    liveUnsubs = [];
 }
 
 // ============================================================
-// 🚀 HANDLE SWAP — Rate Lock on Click
+// CONFIRM DIALOG
+// ============================================================
+function openConfirm(p) {
+    setText('cfSend', fmtRnd(p.amount));
+    setText('cfRate', '$' + p.rate.toFixed(4) + ' per RND');
+    setText('cfReceive', fmtUsdt(p.usdt));
+    const w = $('cfWarning');
+    if (w) {
+        w.textContent = p.fallback ? 'Estimated admin rate (live rate unavailable).' : '';
+        w.style.display = p.fallback ? 'block' : 'none';
+    }
+    $('confirmModal')?.classList.add('open');
+    $('cfConfirm')?.focus();
+}
+function closeConfirm() {
+    $('confirmModal')?.classList.remove('open');
+}
+function cancelPending() {
+    pending = null;
+    closeConfirm();
+    updateRatePreview();
+}
+
+// ============================================================
+// STEP 1: LOCK RATE (on Swap Now)
 // ============================================================
 async function handleSwap() {
-    // Guard: already in progress
-    if (swapInProgress || rateLocked) {
-        return showToast('⏳ Swap already in progress...', 'error');
-    }
+    if (swapInProgress || pending) return;
+    if (!currentUserId) return showToast('Please login again.', 'error');
+    if (!isOnline() || !isConnected) return showToast('No internet connection.', 'error');
 
-    if (!currentUserId) return showToast('❌ Please login again', 'error');
-    if (!isOnline()) return showToast('❌ No internet connection.', 'error');
-    if (!rateReady || !walletReady) return showToast('❌ Data not loaded yet.', 'error');
+    const check = validateAmount($('swapAmount')?.value || '');
+    if (!check.ok) return showToast(check.error || 'Enter a valid amount', 'error');
 
-    const toWallet = $('toWallet') ? $('toWallet').value : '';
-    if (toWallet !== 'depositWallet' && toWallet !== 'referralWallet') {
-        return showToast('❌ Invalid destination wallet', 'error');
-    }
-
-    const raw = $('swapAmount') ? $('swapAmount').value : '';
-    const check = validateAmount(raw);
-    if (!check.ok) return showToast('❌ ' + (check.error || 'Enter a valid amount'), 'error');
-    const amount = check.amount;
-
-    // ============================================================
-    // 🔒 STEP 1: LOCK RATE IMMEDIATELY (before any await)
-    // ============================================================
-    rateLocked = true;
-    lockedRate = liveRate;
-    lockedAmount = amount;
-    lockedDestWallet = toWallet;
-    lockedUsdtPreview = roundTo(amount * lockedRate, 2);
-
-    // Disable button INSTANTLY
-    const btn = $('swapBtn');
-    if (btn) {
-        btn.disabled = true;
-        btn.innerHTML = '<i class="bi bi-lock-fill me-2"></i>Confirming...';
-    }
-
-    if (lockedUsdtPreview <= 0) {
-        // Unlock
-        rateLocked = false;
-        lockedRate = 0;
-        refreshButtonState();
-        return showToast('❌ Amount too small', 'error');
-    }
-
-    // ============================================================
-    // STEP 2: Confirm with user (rate is now frozen)
-    // ============================================================
-    const confirmMsg =
-        `🔄 Confirm Swap\n\n` +
-        `📤 You send: ${lockedAmount.toFixed(4)} RND\n` +
-        `📥 You receive: ${lockedUsdtPreview.toFixed(2)} USDT\n` +
-        `💱 Rate: $${lockedRate.toFixed(4)} per RND` +
-        (isFallbackRate ? `\n\n⚠️ Estimated rate (live unavailable)` : '') +
-        `\n\n(This rate is locked. It will not change during swap.)`;
-
-    if (!window.confirm(confirmMsg)) {
-        // User cancelled → unlock
-        rateLocked = false;
-        lockedRate = 0;
-        refreshButtonState();
+    // Make sure the rate is fresh before locking it
+    if (!rateReady || Date.now() - rateFetchedAt > RATE_MAX_AGE_MS) {
+        const btn = $('swapBtn');
+        if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Updating rate...'; }
+        await fetchLiveRate();
         updateRatePreview();
-        return;
+        if (!rateReady) return showToast('Swap rate unavailable. Please try again shortly.', 'error');
     }
 
-    // ============================================================
-    // STEP 3: Execute swap with LOCKED rate (no retry, no re-fetch)
-    // ============================================================
+    const usdt = roundTo(check.amount * liveRate, 2);
+    if (usdt < 0.01) return showToast('Amount too small.', 'error');
+
+    pending = { amount: check.amount, rate: liveRate, usdt, fallback: isFallbackRate, txId: generateTxId() };
+    refreshButtonState();
+    openConfirm(pending);
+}
+
+// ============================================================
+// STEP 2: EXECUTE (one atomic write)
+// ============================================================
+async function executeSwap() {
+    if (!pending || swapInProgress) return;
+    const p = pending;
     swapInProgress = true;
+    closeConfirm();
     refreshButtonState();
 
     try {
-        const userRef = ref(db, 'users/' + currentUserId);
-        const txId = generateTxId();
-        const today = getTodayDate();
-        const now = Date.now();
-        let abortReason = null;
-
-        // 🔒 Use captured lockedAmount, lockedRate, lockedDestWallet, lockedUsdtPreview
-        const result = await runTransaction(userRef, (data) => {
-            abortReason = null;
-            if (data === null) return data;
-            if (data.banned === true) { abortReason = 'banned'; return; }
-
-            const rndNow = roundTo(Number(data.rndWallet) || 0, 8);
-            if (!isFinite(rndNow) || rndNow < lockedAmount) {
-                abortReason = 'insufficient';
-                return;
-            }
-
-            const destNow = roundTo(Number(data[lockedDestWallet]) || 0, 2);
-            data.rndWallet = roundTo(rndNow - lockedAmount, 8);
-            data[lockedDestWallet] = roundTo(destNow + lockedUsdtPreview, 2);
-
-            const transactions = data.transactions || {};
-            transactions[txId] = {
-                type: 'swap',
-                from: 'rndWallet',
-                to: lockedDestWallet,
-                amount: lockedUsdtPreview,
-                amountIn: lockedAmount,
-                currencyIn: 'RND',
-                amountOut: lockedUsdtPreview,
-                currencyOut: DEST_CURRENCY,
-                liveRate: lockedRate,
-                swapRate: lockedRate,
-                rateLocked: true,
-                rateSource: isFallbackRate ? 'fallback' : 'pancakeswap',
-                timestamp: now,
-                date: today,
-                status: 'completed',
-                txId: txId,
-                description: `Swapped ${lockedAmount.toFixed(4)} RND → ${lockedUsdtPreview.toFixed(2)} USDT at $${lockedRate.toFixed(4)}`
-            };
-            data.transactions = transactions;
-            return data;
-        });
-
-        // ============================================================
-        // Handle result
-        // ============================================================
-        if (!result.committed) {
-            if (abortReason === 'banned') {
-                showToast('❌ Account banned.', 'error');
-                setTimeout(() => window.location.href = 'login.html', 1500);
-            } else if (abortReason === 'insufficient') {
-                showToast('❌ Insufficient RND balance', 'error');
-                await loadWallets();
-                updateRatePreview();
-            } else {
-                showToast('❌ Swap cancelled.', 'error');
-            }
+        // Fresh small reads (banned + current RND)
+        const [banned, rndNowRaw] = await Promise.all([
+            readSmall(`users/${currentUserId}/banned`),
+            readSmall(`users/${currentUserId}/rndWallet`)
+        ]);
+        if (banned === true || banned === 'true') {
+            showToast('Account banned.', 'error');
+            setTimeout(() => window.location.replace('login.html'), 1500);
+            return;
+        }
+        if (num(rndNowRaw) + 1e-9 < p.amount) {
+            showToast('Insufficient RND balance.', 'error');
             return;
         }
 
-        // ✅ SUCCESS
-        const finalData = result.snapshot.val();
-        rndBalance = Number(finalData.rndWallet || 0);
-        renderWallets(finalData);
+        const now = serverNow();
+        const base = `users/${currentUserId}`;
+        const record = {
+            type: 'swap',
+            from: 'rndWallet',
+            to: DEST_WALLET,
+            amount: p.usdt,
+            amountIn: p.amount,
+            currencyIn: 'RND',
+            amountOut: p.usdt,
+            currencyOut: DEST_CURRENCY,
+            currency: DEST_CURRENCY,
+            liveRate: p.rate,
+            swapRate: p.rate,
+            rateLocked: true,
+            rateSource: p.fallback ? 'fallback' : 'pancakeswap',
+            timestamp: now,
+            date: todayKey(),
+            status: 'completed',
+            txId: p.txId,
+            description: `Swapped ${p.amount.toFixed(4)} RND → ${p.usdt.toFixed(2)} USDT (Swap Wallet) at $${p.rate.toFixed(4)}`
+        };
 
-        showToast(
-            `✅ Swapped ${lockedAmount.toFixed(4)} RND → ${lockedUsdtPreview.toFixed(2)} USDT`,
-            'success'
-        );
+        // All three changes in ONE atomic write.
+        // The rules reject it completely if rndWallet would go below 0.
+        await update(ref(db), {
+            [`${base}/rndWallet`]: increment(-p.amount),
+            [`${base}/swapWallet`]: increment(p.usdt),
+            [`${base}/transactions/${p.txId}`]: record
+        });
 
-        // Clear input
+        showToast(`Swapped ${fmtRnd(p.amount)} → ${fmtUsdt(p.usdt)} to Swap Wallet`, 'success');
         if ($('swapAmount')) $('swapAmount').value = '';
-        updateRatePreview();
-
-        // ✅ Unlock rate for next swap
-        rateLocked = false;
-        lockedRate = 0;
-        lockedAmount = 0;
-        lockedDestWallet = null;
-        lockedUsdtPreview = 0;
-
     } catch (err) {
         console.error('Swap error:', err);
-        showToast('❌ Swap failed. Please try again.', 'error');
+        const denied = err && /permission|denied/i.test(String(err.code || err.message));
+        showToast(denied ? 'Swap rejected: balance changed. Please check your RND balance and try again.' : 'Swap failed. No balance was changed. Please try again.', 'error');
     } finally {
         swapInProgress = false;
-        rateLocked = false;
-        lockedRate = 0;
-        lockedAmount = 0;
-        lockedDestWallet = null;
-        lockedUsdtPreview = 0;
-        refreshButtonState();
+        pending = null;
+        updateRatePreview();
     }
 }
-window.handleSwap = handleSwap;
 
 // ============================================================
 // UI INIT
@@ -527,95 +532,86 @@ function initUI() {
     if (uiInitialized) return;
     uiInitialized = true;
 
-    const amountEl = $('swapAmount');
-    const walletEl = $('toWallet');
-    const btnEl = $('swapBtn');
+    $('swapAmount')?.addEventListener('input', updateRatePreview);
+    $('swapBtn')?.addEventListener('click', handleSwap);
+    $('cfConfirm')?.addEventListener('click', executeSwap);
+    $('cfCancel')?.addEventListener('click', cancelPending);
+    $('confirmModal')?.addEventListener('click', (e) => { if (e.target.id === 'confirmModal' && !swapInProgress) cancelPending(); });
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+            if (pending && !swapInProgress) cancelPending();
+            closeSidebar();
+        }
+    });
+    $('maxBtn')?.addEventListener('click', () => {
+        const input = $('swapAmount');
+        if (!input) return;
+        input.value = rndBalance > 0 ? floorTo(rndBalance, 4).toFixed(4) : '';
+        updateRatePreview();
+    });
 
-    if (amountEl) amountEl.addEventListener('input', updateRatePreview);
-    if (walletEl) walletEl.addEventListener('change', updateRatePreview);
-    if (btnEl) btnEl.addEventListener('click', handleSwap);
-
-    // Background rate refresh (UI only — lockedRate safe)
     const refreshRate = async () => {
-        if (swapInProgress || rateLocked) return; // 🔒 Rate locked हो तो refresh मत करो
+        if (swapInProgress || pending || document.hidden) return;
         await fetchLiveRate();
-        refreshButtonState();
         updateRatePreview();
     };
-
     rateTimer = setInterval(refreshRate, RATE_REFRESH_MS);
-
-    document.addEventListener('visibilitychange', () => {
-        if (!document.hidden && !rateLocked) refreshRate();
-    });
-
-    // Connection status
-    onValue(ref(db, '.info/connected'), (snap) => {
-        isConnected = snap.val() === true;
-        refreshButtonState();
-    });
-
-    // Online/offline
-    window.addEventListener('online', () => { isConnected = true; refreshButtonState(); });
-    window.addEventListener('offline', () => { isConnected = false; refreshButtonState(); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshRate(); });
 }
 
 // ============================================================
-// AUTH GUARD + INIT
+// AUTH + INIT
 // ============================================================
+let started = false;
 onAuthStateChanged(auth, async (user) => {
     if (!user) {
-        window.location.href = 'login.html';
+        detachLive();
+        window.location.replace('login.html');
         return;
     }
+    if (started) return;
+    started = true;
     currentUserId = user.uid;
 
     try {
-        const snap = await get(ref(db, 'users/' + user.uid));
-        if (snap.exists() && snap.val().banned === true) {
-            alert('Banned.');
-            window.location.href = 'login.html';
+        await initServerOffset();
+        const [banned, name] = await Promise.all([
+            readSmall(`users/${user.uid}/banned`),
+            readSmall(`users/${user.uid}/name`)
+        ]);
+        if (banned === true || banned === 'true') {
+            showToast('Your account has been banned.', 'error');
+            try { await signOut(auth); } catch (_) { /* ignore */ }
+            setTimeout(() => window.location.replace('login.html'), 1500);
             return;
         }
+        const display = name || user.displayName || 'User';
+        setText('sidebarName', display);
+        setText('sidebarUserId', 'ID: ' + user.uid);
+        setText('sidebarAvatar', (String(display).trim().charAt(0) || 'U').toUpperCase());
 
-        const [rateOk, walletOk] = await Promise.all([fetchLiveRate(), loadWallets()]);
-        if (!rateOk) showToast('❌ Swap rate unavailable.', 'error');
-        if (!walletOk) showToast('❌ Could not load wallet.', 'error');
-
-        // Real-time balance listener
-        setupBalanceListener(user.uid);
-
+        attachLive(user.uid);
+        const rateOk = await fetchLiveRate();
+        if (!rateOk) showToast('Swap rate unavailable right now.', 'error');
     } catch (err) {
         console.error('Init error:', err);
-        showToast('❌ Error loading.', 'error');
+        showToast('Error loading. Please refresh.', 'error');
     }
 
-    $('loadingState')?.classList.add('hidden');
-    $('swapFormCard')?.classList.remove('hidden');
+    if ($('loadingState')) $('loadingState').hidden = true;
+    if ($('swapFormCard')) $('swapFormCard').hidden = false;
     initUI();
+    renderBalances();
     updateRatePreview();
-    refreshButtonState();
 });
 
 // ============================================================
 // CLEANUP
 // ============================================================
-window.addEventListener('beforeunload', () => {
+window.addEventListener('pagehide', () => {
     if (rateTimer) { clearInterval(rateTimer); rateTimer = null; }
-    if (balanceListenerOff) { balanceListenerOff(); balanceListenerOff = null; }
+    detachLive();
 });
-
-// ============================================================
-// Back button refresh (improved)
-// ============================================================
-document.querySelector('a[href="dashboard.html"]')?.addEventListener('click', (e) => {
-    e.preventDefault();
-    window.location.replace('dashboard.html');
-});
-
-// ✅ pageshow — सिर्फ back/forward पर reload, normal load पर नहीं
-window.addEventListener("pageshow", function (event) {
-    if (event.persisted) {
-        window.location.reload();
-    }
+window.addEventListener('pageshow', (event) => {
+    if (event.persisted) window.location.reload();
 });
