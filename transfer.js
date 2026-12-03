@@ -1,5 +1,18 @@
 // ============================================================
-// TRANSFER.JS — v9.0
+// TRANSFER.JS — v10 (2026 redesign)
+// v10 (vs v9.0) — money engine UNCHANGED (one atomic update with
+// increment(); the database rejects it if the sender would go negative):
+//   [SECURITY] Transfer password now stored as a SALTED hash ("v2$...").
+//              Old passwords still work and are upgraded automatically
+//              on the next correct entry.
+//   [SECURITY] Wrong-password limit is saved in the database
+//              (5 wrong = 10 minutes locked). Before, a page refresh reset it.
+//   [SECURITY] Banned users cannot send, and money cannot be sent to a
+//              banned account.
+//   [UI]       New design (same app shell as the dashboard); recipient's
+//              User ID shown in the confirmation to avoid wrong-person sends.
+// ------------------------------------------------------------
+// TRANSFER.JS — v9.0 notes
 // - ATOMIC transfer: एक ही multi-path update में sender debit + recipient credit
 //   + history + request record (या तो सब होगा, या कुछ नहीं)
 // - Offline / network error पर कुछ नहीं कटता
@@ -189,31 +202,20 @@ function createNewRequestId() {
 // ============================================================
 function showToast(message, type = 'success') {
     const container = document.getElementById('toastContainer');
-    if (!container) {
-        console.log(`[Toast ${type}]`, message);
-        return;
-    }
+    if (!container) { console.log(`[Toast ${type}]`, message); return; }
     const toast = document.createElement('div');
-    toast.className = `toast-custom ${type}`;
+    toast.className = `toast-custom ${type === 'success' ? 'success' : 'error'}`;
     const icon = document.createElement('i');
-    icon.className = 'bi ' + (type === 'success'
-        ? 'bi-check-circle-fill text-success'
-        : 'bi-exclamation-triangle-fill text-danger');
+    icon.className = 'bi ' + (type === 'success' ? 'bi-check-circle-fill text-success' : 'bi-exclamation-triangle-fill text-danger');
     const span = document.createElement('span');
     span.className = 'toast-msg';
     span.textContent = message;
-    toast.appendChild(icon);
-    toast.appendChild(span);
+    toast.append(icon, span);
+    while (container.children.length >= 3) container.firstElementChild.remove();
     container.appendChild(toast);
-    setTimeout(() => {
-        toast.style.opacity = '0';
-        toast.style.transform = 'translateX(100%)';
-        setTimeout(() => toast.remove(), 300);
-    }, 5000);
+    setTimeout(() => { toast.style.opacity = '0'; setTimeout(() => toast.remove(), 300); }, 5000);
 }
 
-// ============================================================
-// Precision helpers
 // ============================================================
 function roundToPrecision(v, p) {
     const f = Math.pow(10, p);
@@ -240,14 +242,15 @@ function getTodayDate() {
 // ============================================================
 // 👤 User lookup — सिर्फ ज़रूरी छोटे fields पढ़ता है (पूरा user node नहीं)
 // ============================================================
-const PROFILE_FIELDS = ['name', 'username', 'referralCode', 'email'];
+const PROFILE_FIELDS = ['name', 'username', 'referralCode', 'email', 'banned'];
 
 async function fetchProfile(uid) {
     if (!KEY_SAFE.test(uid)) return null;
     const snaps = await Promise.all(PROFILE_FIELDS.map(f => get(ref(db, `users/${uid}/${f}`))));
     if (!snaps.some(s => s.exists())) return null;
     const str = (s) => (typeof s.val() === 'string' ? s.val() : undefined);
-    return { name: str(snaps[0]), username: str(snaps[1]), referralCode: str(snaps[2]) };
+    const b = snaps[4].val();
+    return { name: str(snaps[0]), username: str(snaps[1]), referralCode: str(snaps[2]), banned: b === true || b === 'true' };
 }
 
 function extractUid(v) {
@@ -311,7 +314,8 @@ async function resolveRecipient(identifier) {
                         profile: {
                             name: typeof v.name === 'string' ? v.name : undefined,
                             username: typeof v.username === 'string' ? v.username : undefined,
-                            referralCode: typeof v.referralCode === 'string' ? v.referralCode : undefined
+                            referralCode: typeof v.referralCode === 'string' ? v.referralCode : undefined,
+                            banned: v.banned === true || v.banned === 'true'
                         }
                     };
                     return true;
@@ -342,20 +346,61 @@ async function hasTransferPassword(uid) {
     } catch { return false; }
 }
 
+async function hashPasswordV2(uid, password) {
+    return 'v2$' + await hashPassword(`rnd_tp_v2:${uid}:${password}`);
+}
+
 async function saveTransferPassword(uid, password) {
-    const hash = await hashPassword(password);
+    const hash = await hashPasswordV2(uid, password);
     await update(ref(db, `users/${uid}`), {
         transferPasswordHash: hash,
-        transferPasswordSetAt: Date.now()
+        transferPasswordSetAt: Date.now(),
+        transferPasswordAttempts: null
     });
 }
 
+// Returns true/false. Old (unsalted) hashes still work and are upgraded.
 async function verifyTransferPassword(uid, password) {
     try {
         const snap = await get(ref(db, `users/${uid}/transferPasswordHash`));
         if (!snap.exists()) return false;
-        return snap.val() === await hashPassword(password);
+        const stored = String(snap.val() || '');
+        if (stored.startsWith('v2$')) return stored === await hashPasswordV2(uid, password);
+        const ok = stored === await hashPassword(password);
+        if (ok) {
+            try {
+                await update(ref(db, `users/${uid}`), { transferPasswordHash: await hashPasswordV2(uid, password), transferPasswordUpgradedAt: Date.now() });
+            } catch (e) { console.warn('Password upgrade skipped:', e); }
+        }
+        return ok;
     } catch { return false; }
+}
+
+// Wrong-password counter stored in the database (survives refresh)
+const PWD_MAX_FAILS = 5;
+const PWD_LOCK_MS = 10 * 60 * 1000;
+async function getPwdLock(uid) {
+    try {
+        const s = await get(ref(db, `users/${uid}/transferPasswordAttempts`));
+        const v = s.val() || {};
+        return Number(v.lockUntil) || 0;
+    } catch { return 0; }
+}
+async function registerPwdFail(uid) {
+    let locked = false;
+    try {
+        await runTransaction(ref(db, `users/${uid}/transferPasswordAttempts`), (cur) => {
+            const c = cur || { count: 0, lockUntil: 0 };
+            const next = (Number(c.count) || 0) + 1;
+            if (next >= PWD_MAX_FAILS) { locked = true; return { count: 0, lockUntil: Date.now() + PWD_LOCK_MS }; }
+            locked = false;
+            return { count: next, lockUntil: 0 };
+        });
+    } catch (e) { console.warn('Attempt counter error:', e); }
+    return locked;
+}
+async function clearPwdFails(uid) {
+    try { await update(ref(db, `users/${uid}`), { transferPasswordAttempts: null }); } catch { /* ignore */ }
 }
 
 // ============================================================
@@ -666,12 +711,12 @@ async function handlePasswordSetup() {
     errorEl.classList.remove('show');
 
     if (!pwd || pwd.length < 6) {
-        errorEl.textContent = 'Password कम से कम 6 characters का हो';
+        errorEl.textContent = 'Password must be at least 6 characters.';
         errorEl.classList.add('show');
         return;
     }
     if (pwd !== confirm) {
-        errorEl.textContent = 'दोनों passwords match नहीं कर रहे';
+        errorEl.textContent = 'Passwords do not match.';
         errorEl.classList.add('show');
         return;
     }
@@ -681,7 +726,7 @@ async function handlePasswordSetup() {
 
     try {
         await saveTransferPassword(currentUserId, pwd);
-        showToast('✅ Password set! अब फिर Send दबाओ।', 'success');
+        showToast('✅ Transfer password set! Now press Send Money again.', 'success');
         closeModal('setupModal');
         pendingTransfer = null;
     } catch (err) {
@@ -719,7 +764,7 @@ function openPasswordVerify(details) {
         </div>
         <div class="verify-row">
             <span class="label"><i class="bi bi-person-check-fill"></i> To:</span>
-            <span class="value name">${escapeHtml(details.recipientName)}</span>
+            <span class="value name">${escapeHtml(details.recipientName)}<small class="verify-uid">ID: ${escapeHtml(details.recipient.uid)}</small></span>
         </div>
         <div class="verify-row">
             <span class="label"><i class="bi bi-wallet2"></i> To Wallet:</span>
@@ -742,9 +787,10 @@ async function handlePasswordVerify() {
     const btn = document.getElementById('verifyBtn');
     errorEl.classList.remove('show');
 
-    if (Date.now() < pwdLockUntil) {
-        const secs = Math.ceil((pwdLockUntil - Date.now()) / 1000);
-        errorEl.textContent = `बहुत गलत attempts। ${secs} सेकंड बाद try करें।`;
+    const dbLock = await getPwdLock(currentUserId);
+    if (Date.now() < Math.max(pwdLockUntil, dbLock)) {
+        const mins = Math.max(1, Math.ceil((Math.max(pwdLockUntil, dbLock) - Date.now()) / 60000));
+        errorEl.textContent = `Too many wrong attempts. Try again in ${mins} minute${mins > 1 ? 's' : ''}.`;
         errorEl.classList.add('show');
         return;
     }
@@ -765,15 +811,16 @@ async function handlePasswordVerify() {
     try {
         const isValid = await verifyTransferPassword(currentUserId, password);
         if (!isValid) {
-            pwdFails++;
-            if (pwdFails >= 5) { pwdLockUntil = Date.now() + 60000; pwdFails = 0; }
-            errorEl.textContent = '❌ Password गलत है';
+            const locked = await registerPwdFail(currentUserId);
+            if (locked) pwdLockUntil = Date.now() + PWD_LOCK_MS;
+            errorEl.textContent = locked ? 'Too many wrong attempts. Locked for 10 minutes.' : '❌ Incorrect transfer password';
             errorEl.classList.add('show');
             btn.disabled = false;
             btn.innerHTML = '<i class="bi bi-shield-check me-2"></i>Verify & Send';
             return;
         }
         pwdFails = 0;
+        clearPwdFails(currentUserId);
 
         const details = pendingTransfer;
         closeModal('verifyModal');
@@ -804,7 +851,7 @@ async function executeTransfer(details) {
     const btn = document.getElementById('sendBtn');
     if (btn) {
         btn.disabled = true;
-        btn.className = 'btn-send sending';
+        btn.className = 'btn-send btn-primary-custom sending';
         btn.innerHTML = '<span class="loading-spinner me-2"></span>Sending...';
     }
 
@@ -857,7 +904,7 @@ function resetButton() {
     const btn = document.getElementById('sendBtn');
     if (btn) {
         btn.disabled = false;
-        btn.className = 'btn-send';
+        btn.className = 'btn-send btn-primary-custom';
         btn.innerHTML = '<i class="bi bi-send me-2"></i> Send Money';
     }
     transferLock = false;
@@ -925,12 +972,12 @@ async function handleForgotReset() {
     errorEl.classList.remove('show');
 
     if (!pwd || pwd.length < 6) {
-        errorEl.textContent = 'Password कम से कम 6 characters का हो';
+        errorEl.textContent = 'Password must be at least 6 characters.';
         errorEl.classList.add('show');
         return;
     }
     if (pwd !== confirm) {
-        errorEl.textContent = 'दोनों passwords match नहीं कर रहे';
+        errorEl.textContent = 'Passwords do not match.';
         errorEl.classList.add('show');
         return;
     }
@@ -1030,6 +1077,9 @@ async function handleTransferSubmit(e) {
             resetButton(); return;
         }
         if (recipient.uid === user.uid) { showToast('❌ Cannot send to yourself!', 'error'); resetButton(); return; }
+        if (recipient.profile && recipient.profile.banned) { showToast('❌ This account is blocked. Transfer not allowed.', 'error'); resetButton(); return; }
+        const meBanned = (await get(ref(db, `users/${user.uid}/banned`))).val();
+        if (meBanned === true || meBanned === 'true') { showToast('❌ Your account is blocked. Please contact support.', 'error'); resetButton(); return; }
 
         const senderName = getUserDisplayName(currentProfile, user.uid);
         const recipientName = getUserDisplayName(recipient.profile, recipient.uid);
@@ -1117,7 +1167,7 @@ function renderRecentTransfers(arr) {
     arr = arr.slice().sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)).slice(0, 5);
 
     if (arr.length === 0) {
-        container.innerHTML = `<div style="text-align: center; color: #64748b; padding: 20px; font-size: 0.85rem;"><i class="bi bi-clock"></i> No transfers yet</div>`;
+        container.innerHTML = `<div class="empty"><i class="bi bi-send"></i>No transfers yet</div>`;
         return;
     }
 
@@ -1125,24 +1175,19 @@ function renderRecentTransfers(arr) {
         const isSent = t.type === 'sent';
         const name = isSent ? (t.to || t.toUsername || 'Unknown') : (t.from || t.fromUsername || 'Unknown');
         const uid = isSent ? (t.toUid || '') : (t.fromUid || '');
-        const sign = isSent ? '-' : '+';
-        const cls = isSent ? 'transfer-sent' : 'transfer-received';
-        const date = t.timestamp ? new Date(t.timestamp).toLocaleString('hi-IN') : '';
-        const statusBadge = t.status === 'reversed'
-            ? ' <span style="color:#f59e0b;font-size:0.7rem;">(reversed)</span>'
-            : '';
+        const sign = isSent ? '−' : '+';
+        const cls = isSent ? 'sent' : 'received';
+        const date = t.timestamp ? new Date(t.timestamp).toLocaleString('en-IN') : '';
+        const reversed = t.status === 'reversed' ? '<span class="tr-rev">reversed</span>' : '';
         return `
-            <div class="transfer-item">
-                <div>
-                    <div class="${cls}" style="font-size: 0.85rem;">
-                        <i class="bi bi-arrow-${isSent ? 'up-right' : 'down-left'}"></i>
-                        ${isSent ? 'Sent to' : 'Received from'}
-                        <span class="transfer-name">${escapeHtml(name)}</span>${statusBadge}
-                    </div>
-                    ${uid ? `<div style="font-size: 0.7rem; color: #64748b; margin-top: 2px;">ID: ${escapeHtml(String(uid).slice(0, 12))}...</div>` : ''}
-                    <div class="transfer-date">${escapeHtml(date)}</div>
+            <div class="tr-item ${cls}">
+                <div class="tr-ico"><i class="bi bi-arrow-${isSent ? 'up-right' : 'down-left'}"></i></div>
+                <div class="tr-main">
+                    <div class="tr-title">${isSent ? 'Sent to' : 'Received from'} <b>${escapeHtml(name)}</b>${reversed}</div>
+                    ${uid ? `<div class="tr-uid">ID: ${escapeHtml(String(uid))}</div>` : ''}
+                    <div class="tr-date">${escapeHtml(date)}</div>
                 </div>
-                <div class="transfer-amount ${cls}">${sign}${escapeHtml(t.amount)} ${escapeHtml(t.currency || 'RND')}</div>
+                <div class="tr-amt">${sign}${escapeHtml(t.amount)} ${escapeHtml(t.currency || 'RND')}</div>
             </div>
         `;
     }).join('');
@@ -1185,6 +1230,21 @@ onAuthStateChanged(auth, async (user) => {
         return;
     }
     currentProfile = profile;
+    const sbName = document.getElementById('sidebarName');
+    const display = profile.name || profile.username || 'User';
+    if (sbName) sbName.textContent = display;
+    const sbId = document.getElementById('sidebarUserId');
+    if (sbId) sbId.textContent = 'ID: ' + user.uid;
+    const sbAv = document.getElementById('sidebarAvatar');
+    if (sbAv) sbAv.textContent = (String(display).trim().charAt(0) || 'U').toUpperCase();
+    const myId = document.getElementById('myUserId');
+    if (myId) myId.textContent = user.uid;
+    if (profile.banned) {
+        showToast('❌ Your account is blocked. Please contact support.', 'error');
+        try { await signOut(auth); } catch (_) {}
+        setTimeout(() => window.location.replace('login.html'), 1500);
+        return;
+    }
 
     setupBalanceListeners(user.uid);
     setupRecentListener(user.uid);
@@ -1267,61 +1327,48 @@ onAuthStateChanged(auth, async (user) => {
 // ============================================================
 // Cleanup
 // ============================================================
-window.addEventListener('beforeunload', () => {
+window.addEventListener('pagehide', () => {
     unsubscribers.forEach((off) => { try { off(); } catch (_) {} });
     unsubscribers.length = 0;
 });
 
 // ============================================================
-// 🔥 UI Logic (Loader & Sidebar) — unchanged
+// APP SHELL (sidebar / mobile menu / logout / copy my ID)
 // ============================================================
-document.addEventListener('DOMContentLoaded', () => {
-    setTimeout(() => {
-        const loader = document.getElementById('pageLoader');
-        if (loader) {
-            loader.style.opacity = '0';
-            setTimeout(() => loader.style.display = 'none', 400);
-            document.body.classList.remove('loading');
-        }
-    }, 1500);
+(function setupShell() {
+    const panel = document.getElementById('sidebarPanel');
+    const overlay = document.getElementById('sidebarOverlay');
+    const toggle = document.getElementById('sidebarToggle');
+    const open = () => { panel?.classList.add('open'); overlay?.classList.add('active'); toggle?.setAttribute('aria-expanded', 'true'); document.body.style.overflow = 'hidden'; };
+    const close = () => { panel?.classList.remove('open'); overlay?.classList.remove('active'); toggle?.setAttribute('aria-expanded', 'false'); document.body.style.overflow = ''; };
+    toggle?.addEventListener('click', open);
+    document.getElementById('bottomMenuBtn')?.addEventListener('click', open);
+    document.getElementById('sidebarClose')?.addEventListener('click', close);
+    overlay?.addEventListener('click', close);
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+    window.addEventListener('resize', () => { if (window.innerWidth > 991) close(); });
+    document.getElementById('logoutBtnSidebar')?.addEventListener('click', async (e) => {
+        e.preventDefault();
+        try { await signOut(auth); } catch (err) { console.error('Logout error:', err); }
+        window.location.replace('login.html');
+    });
+    document.getElementById('copyMyIdBtn')?.addEventListener('click', async () => {
+        const id = document.getElementById('myUserId')?.textContent || '';
+        try { await navigator.clipboard.writeText(id); showToast('Your User ID copied!', 'success'); }
+        catch { showToast('Copy failed. Please copy manually.', 'error'); }
+    });
+    document.querySelectorAll('[data-close-modal]').forEach((b) => b.addEventListener('click', () => {
+        closeModal(b.dataset.closeModal);
+        pendingTransfer = null;
+        resetButton();
+    }));
+})();
 
-    const sidebarPanel = document.getElementById('sidebarPanel');
-    const sidebarOverlay = document.getElementById('sidebarOverlay');
-    const sidebarToggle = document.getElementById('sidebarToggle');
-    const sidebarClose = document.getElementById('sidebarClose');
-
-    if (sidebarToggle) {
-        sidebarToggle.addEventListener('click', () => {
-            sidebarPanel.classList.add('open');
-            sidebarOverlay.classList.add('active');
-            document.body.style.overflow = 'hidden';
-        });
-    }
-    if (sidebarClose) {
-        sidebarClose.addEventListener('click', () => {
-            sidebarPanel.classList.remove('open');
-            sidebarOverlay.classList.remove('active');
-            document.body.style.overflow = '';
-        });
-    }
-    if (sidebarOverlay) {
-        sidebarOverlay.addEventListener('click', () => {
-            sidebarPanel.classList.remove('open');
-            sidebarOverlay.classList.remove('active');
-            document.body.style.overflow = '';
-        });
-    }
-
-    const logoutBtn = document.getElementById('logoutBtnSidebar');
-    if (logoutBtn) {
-        logoutBtn.addEventListener('click', async (e) => {
-            e.preventDefault();
-            try {
-                await signOut(auth);
-            } catch (err) {
-                console.error('Logout error:', err);
-            }
-            window.location.href = 'login.html';
-        });
-    }
+onValue(ref(db, '.info/connected'), (snap) => {
+    const el = document.getElementById('liveIndicator');
+    if (!el) return;
+    const online = snap.val() === true;
+    el.classList.toggle('offline', !online);
+    const t = el.querySelector('.live-text');
+    if (t) t.textContent = online ? 'Live' : 'Offline';
 });
