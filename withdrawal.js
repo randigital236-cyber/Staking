@@ -1,5 +1,21 @@
 // ============================================================
-// 🔥 WITHDRAWAL PAGE LOGIC - RND STAKING (v9.2 - No-index history fix, non-blocking)
+// 🔥 WITHDRAWAL PAGE LOGIC - RND STAKING (v10 - 2026 redesign + fees)
+// ============================================================
+// v10 (vs v9.2):
+//   [NEW] Automatic withdrawal fees (owner's rules, one config below):
+//         RND Wallet 5% (min 5 RND) • Referral Wallet 5% (min 20 USDT)
+//         Swap Wallet 20% (min 10 USDT)  ← NEW wallet
+//   [NEW] The full requested amount is deducted from the wallet; the fee
+//         is recorded separately; admin pays ONLY netAmount.
+//         Records store: requestedAmount, feePercentage, feeAmount,
+//         netAmount, amountToPay, currency, walletType, walletAddress,
+//         status, timestamp, withdrawalId (+ deductedAmount /
+//         deductedFromWallet so a rejected request refunds the right
+//         wallet and the full amount).
+//   [NEW] "You will receive" preview updates as you type.
+//   [NEW] New design (same app shell as the dashboard), no Bootstrap.
+//   Unchanged: lock, atomic debit, recovery, withdrawal password +
+//   brute-force lock, saved address, history index, old records.
 // ============================================================
 // v9.1 (vs v9.0):
 //   [FIX] "Index not defined ... users/$uid/transactions" error GONE.
@@ -24,7 +40,7 @@ import {
 } from "firebase/auth";
 import {
     getDatabase, ref, get, set, update, push, runTransaction, remove,
-    query, orderByKey, limitToLast
+    query, orderByKey, limitToLast, onValue
 } from "firebase/database";
 
 // ============================================================
@@ -48,10 +64,13 @@ const db = getDatabase(app);
 // ============================================================
 // 🔥 CONSTANTS
 // ============================================================
+// ⚙️ ONE PLACE to change minimums and fees
 const WITHDRAW_CONFIG = {
-    referralWallet: { min: 20, currency: 'USDT', label: 'Referral Wallet', display: 'Referral Wallet (USDT - BEP20)', decimals: 2 },
-    rndWallet:      { min: 5,  currency: 'RND',  label: 'RND Wallet',      display: 'RND Wallet (RND - BEP20)',      decimals: 4 }
+    rndWallet:      { min: 5,  feePercent: 5,  currency: 'RND',  label: 'RND Wallet',      display: 'RND Wallet (RND - BEP20)',       decimals: 4, icon: 'bi-coin',         css: 'rnd' },
+    referralWallet: { min: 20, feePercent: 5,  currency: 'USDT', label: 'Referral Wallet', display: 'Referral Wallet (USDT - BEP20)',  decimals: 2, icon: 'bi-people',       css: 'referral' },
+    swapWallet:     { min: 10, feePercent: 20, currency: 'USDT', label: 'Swap Wallet',     display: 'Swap Wallet (USDT - BEP20)',      decimals: 2, icon: 'bi-arrow-repeat', css: 'swap' }
 };
+const WALLET_ORDER = ['rndWallet', 'referralWallet', 'swapWallet'];
 
 const BEP20_REGEX = /^0x[a-fA-F0-9]{40}$/;
 const AMOUNT_REGEX = /^\d+(\.\d{1,8})?$/;
@@ -65,7 +84,7 @@ const OP_TIMEOUT = 20000;
 
 const USER_FIELDS = [
     'username', 'referralCode', 'name', 'totalReferrals',
-    'depositWallet', 'referralWallet', 'rndWallet', 'lockedRND'
+    'depositWallet', 'referralWallet', 'rndWallet', 'swapWallet', 'lockedRND', 'banned', 'uid'
 ];
 
 // ============================================================
@@ -76,11 +95,12 @@ const state = {
     userData: null,
     withdrawals: [],
     settings: null,
-    selectedWallet: 'referralWallet',
+    selectedWallet: 'rndWallet',
     initUid: null
 };
 
 let isSubmitting = false;
+let pendingSummaryHtml = '';
 let addressChangeMode = false;
 let savedAddress = '';
 
@@ -111,6 +131,28 @@ function roundTo8(v) {
     const n = Number(v);
     if (!Number.isFinite(n)) return 0;
     return Math.round((n + Number.EPSILON) * 100000000) / 100000000;
+}
+
+function roundToDp(v, dp) {
+    const f = Math.pow(10, dp);
+    const n = Number(v);
+    if (!Number.isFinite(n)) return 0;
+    return Math.round((n + Number.EPSILON) * f) / f;
+}
+
+// Fee is calculated automatically. net = requested - fee (never negative).
+function calcFee(walletType, requested) {
+    const cfg = WITHDRAW_CONFIG[walletType];
+    const req = roundTo8(requested);
+    if (!cfg || !(req > 0)) return { requested: 0, feePercent: 0, fee: 0, net: 0 };
+    const fee = roundToDp(req * cfg.feePercent / 100, cfg.decimals);
+    const net = Math.max(0, roundToDp(req - fee, 8));
+    return { requested: req, feePercent: cfg.feePercent, fee, net };
+}
+
+function fmtAmt(v, cfg) {
+    const dp = cfg ? cfg.decimals : 4;
+    return Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: Math.max(dp, 8) });
 }
 
 function randomId(len = 8) {
@@ -253,6 +295,8 @@ function closeSidebar() {
 }
 
 if (sidebarToggle) sidebarToggle.addEventListener('click', openSidebar);
+document.getElementById('bottomMenuBtn')?.addEventListener('click', openSidebar);
+window.addEventListener('resize', () => { if (window.innerWidth > 991) closeSidebar(); });
 if (sidebarClose) sidebarClose.addEventListener('click', closeSidebar);
 if (sidebarOverlay) sidebarOverlay.addEventListener('click', closeSidebar);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSidebar(); });
@@ -505,21 +549,37 @@ function buildFinalizeUpdates(uid, p) {
     const ts = Number(p.createdAt) || Date.now();
     const amt = roundTo8(p.amount);
     const addr = String(p.address || '');
+    const fee = (p.netAmount !== undefined && p.netAmount !== null)
+        ? { requested: amt, feePercent: Number(p.feePercentage) || 0, fee: roundTo8(p.feeAmount), net: roundTo8(p.netAmount) }
+        : calcFee(p.walletType, amt);
     const updates = {};
+
+    const common = {
+        withdrawalId: p.withdrawalId,
+        requestId: p.requestId,
+        // amount = full amount taken from the wallet (requested)
+        amount: amt,
+        requestedAmount: amt,
+        feePercentage: fee.feePercent,
+        feeAmount: fee.fee,
+        netAmount: fee.net,
+        amountToPay: fee.net,          // ← ADMIN PAYS THIS
+        deductedAmount: amt,           // ← refunded in full if rejected
+        deductedFromWallet: p.walletType,
+        deducted: true,
+        currency: p.currency,
+        walletType: p.walletType,
+        walletAddress: addr,
+        status: 'pending',
+        timestamp: ts
+    };
 
     // 1) user's transaction record
     updates[`users/${uid}/transactions/${p.withdrawalId}`] = {
         type: 'withdrawal',
-        withdrawalId: p.withdrawalId,
-        requestId: p.requestId,
-        amount: amt,
-        currency: p.currency,
-        walletType: p.walletType,
-        walletAddress: addr,
-        timestamp: ts,
+        ...common,
         date: new Date(ts).toDateString(),
-        status: 'pending',
-        description: `Withdrawal of ${amt} ${p.currency} to ${addr.substring(0, 15)}...`
+        description: `Withdrawal of ${amt} ${p.currency} (fee ${fee.feePercent}% = ${fee.fee} ${p.currency}, you receive ${fee.net} ${p.currency}) to ${addr.substring(0, 15)}...`
     };
 
     // 1b) history index (small, key-ordered -> no Firebase index rule needed)
@@ -528,14 +588,8 @@ function buildFinalizeUpdates(uid, p) {
     // 2) admin panel record
     updates[`withdrawals/${p.adminKey}`] = {
         uid,
-        withdrawalId: p.withdrawalId,
-        requestId: p.requestId,
-        amount: amt,
-        currency: p.currency,
-        walletType: p.walletType,
-        wallet: addr,
-        status: 'pending',
-        timestamp: ts
+        ...common,
+        wallet: addr
     };
 
     // 3) request slot -> terminal success state
@@ -653,6 +707,7 @@ async function runWithdrawal(user, { walletType, amount, address, cfg, saveAddr 
     const withdrawalId = 'wd_' + Date.now() + '_' + randomId(8);
     const adminKey = push(ref(db, 'withdrawals')).key;
     const createdAt = Date.now();
+    const fee = calcFee(walletType, amount);
     let lockAcquired = false;
 
     // ---- Stage 1: lock + slot (nothing debited yet) ----
@@ -667,7 +722,7 @@ async function runWithdrawal(user, { walletType, amount, address, cfg, saveAddr 
         balanceBefore = await withTimeout(getBalance(uid, walletType));
         if (balanceBefore < amount) {
             await releaseLock(uid);
-            showToast(`❌ Insufficient balance! You have only ${balanceBefore.toFixed(4)} ${cfg.currency}.`, 'error');
+            showToast(`❌ Insufficient balance! You have only ${fmtAmt(balanceBefore, cfg)} ${cfg.currency}.`, 'error');
             return;
         }
 
@@ -681,6 +736,9 @@ async function runWithdrawal(user, { walletType, amount, address, cfg, saveAddr 
             withdrawalId,
             adminKey,
             balanceBefore,
+            feePercentage: fee.feePercent,
+            feeAmount: fee.fee,
+            netAmount: fee.net,
             deducted: false,
             status: 'processing',
             createdAt
@@ -695,7 +753,8 @@ async function runWithdrawal(user, { walletType, amount, address, cfg, saveAddr 
     // ---- Stage 2: debit ----
     const payload = {
         requestId, withdrawalId, adminKey, walletType,
-        amount: roundTo8(amount), currency: cfg.currency, address, createdAt
+        amount: roundTo8(amount), currency: cfg.currency, address, createdAt,
+        feePercentage: fee.feePercent, feeAmount: fee.fee, netAmount: fee.net
     };
 
     const deduct = await deductBalance(uid, walletType, amount);
@@ -741,6 +800,10 @@ async function runWithdrawal(user, { walletType, amount, address, cfg, saveAddr 
         withdrawalId,
         requestId,
         amount: roundTo8(amount),
+        requestedAmount: roundTo8(amount),
+        feePercentage: fee.feePercent,
+        feeAmount: fee.fee,
+        netAmount: fee.net,
         currency: cfg.currency,
         walletType,
         walletAddress: address,
@@ -752,296 +815,280 @@ async function runWithdrawal(user, { walletType, amount, address, cfg, saveAddr 
     addressChangeMode = false;
     savedAddress = address;
 
-    showToast(`✅ Withdrawal request submitted! ${amount} ${cfg.currency} will be processed by admin.`, 'success', 6000);
+    showToast(`✅ Withdrawal request submitted! You will receive ${fmtAmt(fee.net, cfg)} ${cfg.currency} after the ${fee.feePercent}% fee.`, 'success', 7000);
     refreshUI();
 }
 
 // ============================================================
 // 🔥 RENDER WITHDRAWAL UI
 // ============================================================
-function buildHistoryHtml(withdrawals) {
-    let historyHtml = '';
-    if (withdrawals.length === 0) {
-        historyHtml = `
-            <div class="empty-state">
-                <i class="bi bi-inbox"></i>
-                <p>No withdrawal requests yet.</p>
-            </div>
-        `;
-    } else {
-        historyHtml = `<div class="withdrawal-history">` + withdrawals.map((w) => {
-            let statusHtml = '';
-            if (w.status === 'approved')      statusHtml = '<span class="status-approved"><i class="bi bi-check-circle-fill"></i>Approved</span>';
-            else if (w.status === 'rejected') statusHtml = '<span class="status-rejected"><i class="bi bi-x-circle-fill"></i>Rejected' + (w.refunded ? ' · Refunded' : '') + '</span>';
-            else                              statusHtml = '<span class="status-pending"><i class="bi bi-clock"></i>Pending</span>';
-
-            const currency = escapeHtml(w.currency || 'RND');
-            const walletLabel = w.walletType === 'referralWallet' ? '💳 Referral Wallet' : '📊 RND Wallet';
-            const dateStr = w.timestamp ? new Date(w.timestamp).toLocaleString('en-IN') : 'N/A';
-            const addr = w.walletAddress ? escapeHtml(String(w.walletAddress).substring(0, 24)) : '';
-
-            return `
-                <div class="transaction-item">
-                    <div>
-                        <div class="amount">${(Number(w.amount) || 0).toFixed(4)} ${currency}</div>
-                        <div style="font-size:0.72rem;color:var(--text-secondary);margin-top:2px;">${walletLabel}</div>
-                        <div class="date">${escapeHtml(dateStr)}</div>
-                        ${addr ? `<div style="font-size:0.62rem;color:var(--text-muted);font-family:'Courier New',monospace;margin-top:2px;">${addr}...</div>` : ''}
-                    </div>
-                    <div>${statusHtml}</div>
-                </div>
-            `;
-        }).join('') + `</div>`
-        + (withdrawals.length >= HISTORY_LIMIT ? `<div class="history-note">Showing your latest ${HISTORY_LIMIT} withdrawals.</div>` : '');
-    }
-
-    return historyHtml;
+function walletLabelOf(w) {
+    const cfg = WITHDRAW_CONFIG[w.walletType];
+    if (cfg) return cfg.label;
+    return String(w.currency || '').toUpperCase() === 'RND' ? 'RND Wallet' : 'Referral Wallet';
 }
 
+function buildHistoryHtml(withdrawals) {
+    if (!withdrawals.length) {
+        return `<div class="empty-state"><i class="bi bi-inbox"></i><p>No withdrawal requests yet.</p></div>`;
+    }
+    return `<div class="wd-history">` + withdrawals.map((w) => {
+        const status = String(w.status || 'pending').toLowerCase();
+        let statusHtml;
+        if (status === 'approved' || status === 'completed' || status === 'paid') statusHtml = '<span class="st st-ok"><i class="bi bi-check-circle-fill"></i>Approved</span>';
+        else if (status === 'rejected') statusHtml = '<span class="st st-bad"><i class="bi bi-x-circle-fill"></i>Rejected' + (w.refunded ? ' · Refunded' : '') + '</span>';
+        else statusHtml = '<span class="st st-wait"><i class="bi bi-clock"></i>Pending</span>';
+
+        const cfg = WITHDRAW_CONFIG[w.walletType];
+        const currency = escapeHtml(w.currency || (cfg ? cfg.currency : 'RND'));
+        const requested = Number(w.requestedAmount ?? w.amount) || 0;
+        const hasFee = w.netAmount !== undefined && w.netAmount !== null;
+        const net = hasFee ? Number(w.netAmount) : requested;
+        const dateStr = w.timestamp ? new Date(w.timestamp).toLocaleString('en-IN') : 'N/A';
+        const addr = w.walletAddress ? escapeHtml(String(w.walletAddress)) : '';
+
+        return `
+          <div class="wd-item">
+            <div class="wd-main">
+              <div class="wd-amount">${escapeHtml(fmtAmt(requested, cfg))} ${currency}</div>
+              <div class="wd-meta">${escapeHtml(walletLabelOf(w))} • ${escapeHtml(dateStr)}</div>
+              ${hasFee ? `<div class="wd-fee">Fee ${escapeHtml(String(w.feePercentage))}% (${escapeHtml(fmtAmt(w.feeAmount, cfg))}) • <b>Receive ${escapeHtml(fmtAmt(net, cfg))} ${currency}</b></div>` : ''}
+              ${addr ? `<div class="wd-addr" title="${addr}">${addr}</div>` : ''}
+            </div>
+            <div class="wd-status">${statusHtml}</div>
+          </div>`;
+    }).join('') + `</div>`
+    + (withdrawals.length >= HISTORY_LIMIT ? `<div class="history-note">Showing your latest ${HISTORY_LIMIT} withdrawals.</div>` : '');
+}
+
+// ============================================================
+// 🔥 RENDER WITHDRAWAL UI
+// ============================================================
 function renderWithdrawalUI() {
     const container = document.getElementById('withdrawalContent');
     if (!container) return;
 
     const userData = state.userData || {};
-    const withdrawals = state.withdrawals || [];
-
-    const depositWallet = Number(userData.depositWallet) || 0;
-    const referralWallet = Number(userData.referralWallet) || 0;
-    const rndWallet = Number(userData.rndWallet) || 0;
-    const lockedRND = Number(userData.lockedRND) || 0;
-
-    const sel = state.selectedWallet === 'rndWallet' ? 'rndWallet' : 'referralWallet';
+    const sel = WITHDRAW_CONFIG[state.selectedWallet] ? state.selectedWallet : 'rndWallet';
+    state.selectedWallet = sel;
     const selCfg = WITHDRAW_CONFIG[sel];
-    const selBalance = sel === 'rndWallet' ? rndWallet : referralWallet;
-
-    const historyHtml = buildHistoryHtml(withdrawals);
+    const bal = (w) => Number(userData[w]) || 0;
 
     container.innerHTML = `
-        <div class="row g-4">
-            <div class="col-12">
-                <div class="page-header-section">
-                    <h4><i class="bi bi-arrow-up-circle"></i> Withdraw Funds</h4>
-                    <span class="badge-mini-pill pill-green"><i class="bi bi-shield-check"></i> Secure Withdrawal</span>
-                </div>
-            </div>
-
-            <div class="col-12">
-                <div class="row g-3">
-                    <div class="col-6 col-lg-3">
-                        <div class="wallet-card-new deposit">
-                            <div class="wallet-card-header">
-                                <span class="wallet-card-label">Deposit Wallet</span>
-                                <div class="wallet-card-icon"><i class="bi bi-wallet2"></i></div>
-                            </div>
-                            <div class="wallet-card-value">$${depositWallet.toFixed(2)}<span class="wallet-card-currency">USDT</span></div>
-                            <div class="wallet-card-footer">
-                                <i class="bi bi-lock-fill"></i>
-                                <span class="badge-mini-pill pill-red">🔒 Not for Withdrawal</span>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="col-6 col-lg-3">
-                        <div class="wallet-card-new referral">
-                            <div class="wallet-card-header">
-                                <span class="wallet-card-label">Referral Wallet</span>
-                                <div class="wallet-card-icon"><i class="bi bi-people-fill"></i></div>
-                            </div>
-                            <div class="wallet-card-value">${referralWallet.toFixed(2)}<span class="wallet-card-currency">USDT</span></div>
-                            <div class="wallet-card-footer">
-                                <i class="bi bi-check-circle-fill"></i>
-                                <span class="badge-mini-pill pill-green">✅ Min: 20 USDT</span>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="col-6 col-lg-3">
-                        <div class="wallet-card-new rnd">
-                            <div class="wallet-card-header">
-                                <span class="wallet-card-label">RND Wallet</span>
-                                <div class="wallet-card-icon"><i class="bi bi-database"></i></div>
-                            </div>
-                            <div class="wallet-card-value">${rndWallet.toFixed(4)}<span class="wallet-card-currency">RND</span></div>
-                            <div class="wallet-card-footer">
-                                <i class="bi bi-check-circle-fill"></i>
-                                <span class="badge-mini-pill pill-green">✅ Min: 5 RND</span>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="col-6 col-lg-3">
-                        <div class="wallet-card-new locked">
-                            <div class="wallet-card-header">
-                                <span class="wallet-card-label">Locked RND</span>
-                                <div class="wallet-card-icon"><i class="bi bi-lock"></i></div>
-                            </div>
-                            <div class="wallet-card-value">${lockedRND.toFixed(2)}<span class="wallet-card-currency">RND</span></div>
-                            <div class="wallet-card-footer">
-                                <i class="bi bi-lock-fill"></i>
-                                <span class="badge-mini-pill pill-red">🔒 Locked</span>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <div class="col-lg-7 mx-auto">
-                <div class="card-glass">
-                    <div class="card-title"><i class="bi bi-arrow-up-circle"></i> Request Withdrawal</div>
-
-                    <div class="info-alert">
-                        <i class="bi bi-info-circle"></i>
-                        <strong>Withdrawal Limits:</strong>
-                        <br>💳 <strong>Referral Wallet:</strong> Min <strong>20 USDT</strong> (BEP20)
-                        <br>📊 <strong>RND Wallet:</strong> Min <strong>5 RND</strong> (BEP20)
-                        <br>🔒 Deposit & Locked wallets cannot be withdrawn.
-                    </div>
-
-                    <div class="row g-2 mb-3" role="radiogroup" aria-label="Select wallet">
-                        <div class="col-6">
-                            <div class="withdraw-option-card ${sel === 'referralWallet' ? 'selected' : ''}" id="optionReferral" data-wallet="referralWallet"
-                                 role="radio" tabindex="0" aria-checked="${sel === 'referralWallet'}">
-                                <div class="option-icon">💳</div>
-                                <div class="option-label">Referral Wallet</div>
-                                <div class="option-balance">${referralWallet.toFixed(2)} USDT</div>
-                                <div class="min-label referral-min">Min: 20 USDT (BEP20)</div>
-                            </div>
-                        </div>
-                        <div class="col-6">
-                            <div class="withdraw-option-card ${sel === 'rndWallet' ? 'selected' : ''}" id="optionRND" data-wallet="rndWallet"
-                                 role="radio" tabindex="0" aria-checked="${sel === 'rndWallet'}">
-                                <div class="option-icon">📊</div>
-                                <div class="option-label">RND Wallet</div>
-                                <div class="option-balance">${rndWallet.toFixed(4)} RND</div>
-                                <div class="min-label rnd-min">Min: 5 RND (BEP20)</div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <form id="withdrawForm" autocomplete="off" novalidate>
-                        <div class="mb-3">
-                            <label class="form-label" for="selectedWalletDisplay">Selected Wallet <span class="required">*</span></label>
-                            <input type="text" id="selectedWalletDisplay" class="form-control form-control-custom" value="${selCfg.display}" readonly>
-                            <input type="hidden" id="selectedWallet" value="${sel}">
-                        </div>
-                        <div class="mb-3">
-                            <label class="form-label" for="withAmount">Amount <span class="required">*</span></label>
-                            <div class="amount-wrap">
-                                <input type="number" id="withAmount" class="form-control form-control-custom"
-                                       placeholder="Enter amount" min="0.00000001" step="any" inputmode="decimal" required>
-                                <button type="button" class="max-btn" id="maxAmountBtn">MAX</button>
-                            </div>
-                            <div class="available-line">
-                                <span>Available</span>
-                                <strong id="availableBalance">${selBalance.toFixed(selCfg.decimals)} ${selCfg.currency}</strong>
-                            </div>
-                            <small class="form-hint" id="minAmountHint" style="color:${sel === 'rndWallet' ? '#60a5fa' : '#fbbf24'};">Minimum: ${selCfg.min} ${selCfg.currency} (BEP20) for ${selCfg.label}</small>
-                        </div>
-
-                        <div class="mb-3">
-                            <label class="form-label">Wallet Address (BEP20) <span class="required">*</span></label>
-
-                            <div id="savedAddressBox"></div>
-
-                            <div id="addressInputBox" style="display:none;">
-                                <input type="text" id="withAddr" class="form-control form-control-custom"
-                                       placeholder="0x..." autocomplete="off" spellcheck="false" maxlength="42">
-                                <small class="form-hint">Enter your BEP20 wallet address (must start with 0x)</small>
-
-                                <div id="saveAddressOption" style="display:none; margin-top:10px; padding:10px 12px;
-                                     border-radius:10px; background:rgba(96,165,250,.06);
-                                     border:1px solid rgba(96,165,250,.18);">
-                                    <label style="display:flex; align-items:flex-start; gap:9px;
-                                                  cursor:pointer; font-size:.82rem; margin:0;">
-                                        <input type="checkbox" id="saveWithdrawalAddress" style="margin-top:3px;">
-                                        <span>
-                                            <strong style="color:var(--text-primary);">Save this wallet address</strong><br>
-                                            <small style="color:var(--text-secondary);">
-                                                You won't need to enter it again next time.
-                                            </small>
-                                        </span>
-                                    </label>
-                                </div>
-                            </div>
-                        </div>
-
-                        <button type="submit" class="btn-primary-custom" id="withdrawBtn">
-                            <i class="bi bi-arrow-up-circle"></i>
-                            <span>Submit Withdrawal</span>
-                        </button>
-                    </form>
-
-                    <div class="mt-3">
-                        <a href="dashboard.html" class="btn-outline-custom">
-                            <i class="bi bi-arrow-left"></i> Back to Dashboard
-                        </a>
-                    </div>
-                </div>
-            </div>
-
-            <div class="col-lg-7 mx-auto">
-                <div class="card-glass">
-                    <div class="card-title"><i class="bi bi-clock-history"></i> Withdrawal History</div>
-                    <div id="historyBody">${historyHtml}</div>
-                </div>
-            </div>
+      <section class="wd-wallets" aria-label="Wallet balances">
+        ${WALLET_ORDER.map((w) => {
+            const c = WITHDRAW_CONFIG[w];
+            return `
+            <div class="wd-wallet ${c.css}">
+              <div class="wi"><i class="bi ${c.icon}"></i></div>
+              <div>
+                <div class="wl">${c.label}</div>
+                <div class="wv" id="bal_${w}">${escapeHtml(fmtAmt(bal(w), c))} <small>${c.currency}</small></div>
+                <div class="wr">Min ${c.min} ${c.currency} • Fee ${c.feePercent}%</div>
+              </div>
+            </div>`;
+        }).join('')}
+        <div class="wd-wallet locked">
+          <div class="wi"><i class="bi bi-lock"></i></div>
+          <div>
+            <div class="wl">Not withdrawable</div>
+            <div class="wv" style="font-size:.95rem">Deposit ${escapeHtml(fmtAmt(bal('depositWallet'), { decimals: 2 }))} USDT</div>
+            <div class="wr">Locked ${escapeHtml(fmtAmt(bal('lockedRND'), { decimals: 2 }))} RND</div>
+          </div>
         </div>
+      </section>
+
+      <section class="section wd-layout">
+        <div class="card-glass">
+          <div class="section-head"><h2><i class="bi bi-arrow-up-circle"></i>Request Withdrawal</h2><span class="secure-pill"><i class="bi bi-shield-check"></i>Password protected</span></div>
+
+          <label class="form-label">1. Withdraw from</label>
+          <div class="wd-options" role="radiogroup" aria-label="Select wallet">
+            ${WALLET_ORDER.map((w) => {
+                const c = WITHDRAW_CONFIG[w];
+                return `
+                <div class="wd-option ${c.css} ${sel === w ? 'selected' : ''}" data-wallet="${w}" role="radio" tabindex="0" aria-checked="${sel === w}">
+                  <div class="o-top"><i class="bi ${c.icon}"></i><span class="o-fee">${c.feePercent}% fee</span></div>
+                  <div class="o-label">${c.label}</div>
+                  <div class="o-bal">${escapeHtml(fmtAmt(bal(w), c))} ${c.currency}</div>
+                  <div class="o-min">Min ${c.min} ${c.currency}</div>
+                </div>`;
+            }).join('')}
+          </div>
+
+          <form id="withdrawForm" autocomplete="off" novalidate>
+            <input type="hidden" id="selectedWallet" value="${sel}">
+            <input type="hidden" id="selectedWalletDisplay" value="${escapeHtml(selCfg.display)}">
+
+            <label class="form-label" for="withAmount" style="margin-top:18px">2. Amount <span class="required">*</span></label>
+            <div class="amount-wrap">
+              <input type="number" id="withAmount" class="form-control-custom amount-input"
+                     placeholder="0.00" min="0" step="any" inputmode="decimal" required>
+              <span class="amount-cur" id="amountCur">${selCfg.currency}</span>
+              <button type="button" class="max-btn" id="maxAmountBtn">MAX</button>
+            </div>
+            <div class="available-line"><span>Available</span><strong id="availableBalance">${escapeHtml(fmtAmt(bal(sel), selCfg))} ${selCfg.currency}</strong></div>
+            <div class="form-hint" id="minAmountHint">Minimum: ${selCfg.min} ${selCfg.currency} (BEP20) for ${selCfg.label}</div>
+            <div class="field-error" id="amountError" role="alert"></div>
+
+            <label class="form-label" style="margin-top:18px">3. Wallet Address (BEP20) <span class="required">*</span></label>
+            <div id="savedAddressBox"></div>
+            <div id="addressInputBox" style="display:none;">
+              <input type="text" id="withAddr" class="form-control-custom" placeholder="0x..." autocomplete="off" spellcheck="false" maxlength="42">
+              <small class="form-hint">Enter your BEP20 wallet address (must start with 0x)</small>
+              <div id="saveAddressOption" class="save-addr" style="display:none;">
+                <label><input type="checkbox" id="saveWithdrawalAddress">
+                  <span><strong>Save this wallet address</strong><br><small>You won't need to enter it again next time.</small></span>
+                </label>
+              </div>
+            </div>
+
+            <button type="submit" class="btn-primary-custom wd-submit" id="withdrawBtn">
+              <i class="bi bi-arrow-up-circle"></i> <span>Submit Withdrawal</span>
+            </button>
+          </form>
+        </div>
+
+        <div class="card-glass wd-summary-card">
+          <div class="section-head"><h2><i class="bi bi-receipt-cutoff"></i>Summary</h2></div>
+          <div id="feePreview"></div>
+          <ul class="wd-rules">
+            <li><i class="bi bi-check2-circle"></i><span>The full requested amount is deducted from your wallet. The fee is taken from it and you receive the rest.</span></li>
+            <li><i class="bi bi-check2-circle"></i><span>Requests are reviewed by the admin, usually within 24–48 hours.</span></li>
+            <li><i class="bi bi-check2-circle"></i><span>If a request is rejected, the full amount is returned to the same wallet.</span></li>
+            <li><i class="bi bi-check2-circle"></i><span>Deposit Wallet and locked RND cannot be withdrawn.</span></li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="section card-glass">
+        <div class="section-head"><h2><i class="bi bi-clock-history"></i>Withdrawal History</h2><a href="transactions.html">All transactions</a></div>
+        <div id="historyBody">${buildHistoryHtml(state.withdrawals || [])}</div>
+      </section>
     `;
+    updateFeePreview();
+}
+
+// Live "You will receive" box
+function feeRowsHtml(walletType, amount) {
+    const cfg = WITHDRAW_CONFIG[walletType];
+    const f = calcFee(walletType, amount);
+    const has = f.requested > 0;
+    const cur = cfg.currency;
+    return `
+      <div class="fee-rows">
+        <div class="fee-row"><span>Wallet</span><b>${cfg.label}</b></div>
+        <div class="fee-row"><span>Requested</span><b>${has ? escapeHtml(fmtAmt(f.requested, cfg)) + ' ' + cur : '—'}</b></div>
+        <div class="fee-row fee"><span>Withdrawal fee (${cfg.feePercent}%)</span><b>${has ? '− ' + escapeHtml(fmtAmt(f.fee, cfg)) + ' ' + cur : '—'}</b></div>
+        <div class="fee-row total"><span>You will receive</span><b>${has ? escapeHtml(fmtAmt(f.net, cfg)) + ' ' + cur : '—'}</b></div>
+      </div>`;
+}
+
+function readAmountState() {
+    const walletType = document.getElementById('selectedWallet')?.value || state.selectedWallet;
+    const cfg = WITHDRAW_CONFIG[walletType];
+    const raw = String(document.getElementById('withAmount')?.value || '').trim();
+    const bal = roundTo8(state.userData?.[walletType] || 0);
+    let error = '';
+    let amount = 0;
+    if (raw !== '') {
+        amount = Number(raw);
+        const decRe = new RegExp(`^\\d+(\\.\\d{1,${cfg.decimals}})?$`);
+        if (!Number.isFinite(amount) || amount <= 0) error = 'Please enter a valid amount greater than 0.';
+        else if (!decRe.test(raw)) error = `Maximum ${cfg.decimals} decimal places for ${cfg.currency}.`;
+        else if (amount < cfg.min) error = `Minimum withdrawal for ${cfg.label} is ${cfg.min} ${cfg.currency}.`;
+        else if (amount > bal + 1e-9) error = `Insufficient balance. Available: ${fmtAmt(bal, cfg)} ${cfg.currency}.`;
+    }
+    return { walletType, cfg, raw, amount, error, bal };
+}
+
+function updateFeePreview() {
+    const s = readAmountState();
+    const box = document.getElementById('feePreview');
+    if (box) box.innerHTML = feeRowsHtml(s.walletType, s.error ? 0 : s.amount);
+    const err = document.getElementById('amountError');
+    if (err) { err.textContent = s.error; err.classList.toggle('show', !!s.error); }
 }
 
 // ============================================================
 // 🔥 WALLET OPTION SWITCHER + MAX BUTTON
 // ============================================================
 function attachOptionHandlers() {
-    const optionReferral = document.getElementById('optionReferral');
-    const optionRND = document.getElementById('optionRND');
+    const options = Array.from(document.querySelectorAll('.wd-option'));
 
     function selectOption(walletType) {
         const cfg = WITHDRAW_CONFIG[walletType];
         if (!cfg) return;
         state.selectedWallet = walletType;
-
-        [optionReferral, optionRND].forEach((el) => {
-            if (!el) return;
+        options.forEach((el) => {
             const isSel = el.dataset.wallet === walletType;
             el.classList.toggle('selected', isSel);
             el.setAttribute('aria-checked', String(isSel));
         });
-
         document.getElementById('selectedWalletDisplay').value = cfg.display;
         document.getElementById('selectedWallet').value = walletType;
-
-        const hint = document.getElementById('minAmountHint');
-        hint.textContent = `Minimum: ${cfg.min} ${cfg.currency} (BEP20) for ${cfg.label}`;
-        hint.style.color = walletType === 'rndWallet' ? '#60a5fa' : '#fbbf24';
-
+        document.getElementById('minAmountHint').textContent = `Minimum: ${cfg.min} ${cfg.currency} (BEP20) for ${cfg.label}`;
+        document.getElementById('amountCur').textContent = cfg.currency;
         const bal = Number(state.userData?.[walletType]) || 0;
         const avail = document.getElementById('availableBalance');
-        if (avail) avail.textContent = `${bal.toFixed(cfg.decimals)} ${cfg.currency}`;
+        if (avail) avail.textContent = `${fmtAmt(bal, cfg)} ${cfg.currency}`;
+        const input = document.getElementById('withAmount');
+        if (input) input.value = '';
+        updateFeePreview();
     }
 
-    [optionReferral, optionRND].forEach((el) => {
-        if (!el) return;
+    options.forEach((el) => {
         el.addEventListener('click', () => selectOption(el.dataset.wallet));
         el.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                selectOption(el.dataset.wallet);
-            }
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectOption(el.dataset.wallet); }
         });
     });
+
+    document.getElementById('withAmount')?.addEventListener('input', updateFeePreview);
 
     const maxBtn = document.getElementById('maxAmountBtn');
     if (maxBtn) {
         maxBtn.addEventListener('click', () => {
             const walletType = document.getElementById('selectedWallet').value;
+            const cfg = WITHDRAW_CONFIG[walletType];
             const bal = roundTo8(state.userData?.[walletType] || 0);
+            const f = Math.pow(10, cfg.decimals);
+            const floored = Math.floor(bal * f + 1e-9) / f;
             const input = document.getElementById('withAmount');
-            if (input && bal > 0) input.value = formatPlain(bal);
-            if (input) input.focus();
+            if (input) { input.value = floored > 0 ? floored.toFixed(cfg.decimals) : ''; input.focus(); }
+            updateFeePreview();
         });
     }
 }
+
+// ============================================================
+// 🪟 TINY MODAL HELPER (replaces Bootstrap JS, same API used below)
+// ============================================================
+const bootstrap = {
+    Modal: {
+        getOrCreateInstance(el) {
+            if (el._rndModal) return el._rndModal;
+            const inst = {
+                show() {
+                    el.classList.add('open');
+                    el.setAttribute('aria-hidden', 'false');
+                    document.body.style.overflow = 'hidden';
+                },
+                hide() {
+                    if (!el.classList.contains('open')) return;
+                    el.classList.remove('open');
+                    el.setAttribute('aria-hidden', 'true');
+                    document.body.style.overflow = '';
+                    el.dispatchEvent(new Event('hidden.bs.modal'));
+                }
+            };
+            el.querySelectorAll('[data-bs-dismiss="modal"]').forEach((b) => b.addEventListener('click', () => inst.hide()));
+            el.addEventListener('keydown', (e) => { if (e.key === 'Escape') inst.hide(); });
+            el._rndModal = inst;
+            return inst;
+        }
+    }
+};
 
 // ============================================================
 // 🔐 WITHDRAWAL PASSWORD MODAL (set / verify)
@@ -1069,7 +1116,11 @@ function openWithdrawPasswordModal(uid, { mode, onSuccess, onCancel }) {
     confirmEl.value = '';
     errEl.style.display = 'none';
     errEl.textContent = '';
-
+    const summaryEl = document.getElementById('wdPwdSummary');
+    if (summaryEl) {
+        summaryEl.innerHTML = pendingSummaryHtml || '';
+        summaryEl.style.display = pendingSummaryHtml && mode !== 'set' ? 'block' : 'none';
+    }
     [inputEl, confirmEl].forEach((el) => { if (el) el.type = 'password'; });
     document.querySelectorAll('#withdrawPasswordModal .pwd-eye-btn i').forEach((ic) => {
         ic.className = 'bi bi-eye';
@@ -1499,22 +1550,19 @@ function attachWithdrawHandler(user) {
             return;
         }
 
-        if (!AMOUNT_REGEX.test(amountString)) {
-            const tooLong = /^\d+\.\d{9,}$/.test(amountString);
-            showToast(tooLong
-                ? '❌ Maximum 8 decimal places are allowed.'
-                : '❌ Please enter a valid amount greater than 0.', 'error');
+        const amtState = readAmountState();
+        if (!amountString) {
+            showToast('❌ Please enter the amount.', 'error');
             return;
         }
-
+        if (amtState.error) {
+            showToast('❌ ' + amtState.error, 'error');
+            return;
+        }
         const amount = Number(amountString);
-        if (!Number.isFinite(amount) || amount <= 0) {
-            showToast('❌ Please enter a valid amount greater than 0.', 'error');
-            return;
-        }
-
-        if (amount < cfg.min) {
-            showToast(`❌ Minimum withdrawal for ${cfg.label} is ${cfg.min} ${cfg.currency} (BEP20).`, 'error');
+        const feeInfo = calcFee(walletType, amount);
+        if (!(feeInfo.net > 0)) {
+            showToast('❌ Amount is too small after the fee.', 'error');
             return;
         }
 
@@ -1537,6 +1585,8 @@ function attachWithdrawHandler(user) {
         }
 
         const saveAddr = !!document.getElementById('saveWithdrawalAddress')?.checked;
+        pendingSummaryHtml = feeRowsHtml(walletType, amount) +
+            `<div class="fee-addr">To: <span>${escapeHtml(address)}</span></div>`;
 
         isSubmitting = true;
         setBusy(true);
@@ -1556,7 +1606,7 @@ function attachWithdrawHandler(user) {
             }
 
             if (freshBalance < amount) {
-                showToast(`❌ Insufficient balance! You have only ${freshBalance.toFixed(4)} ${cfg.currency}.`, 'error');
+                showToast(`❌ Insufficient balance! You have only ${fmtAmt(freshBalance, cfg)} ${cfg.currency}.`, 'error');
                 releaseSubmit();
                 return;
             }
@@ -1598,19 +1648,40 @@ function refreshUI() {
     initializeWithdrawalAddressUI();
 }
 
-function fillSidebar(userData) {
-    const username = String(userData.username || userData.referralCode || 'USER');
+function fillSidebar(userData, uid) {
     const name = String(userData.name || 'User');
     const sidebarName = document.getElementById('sidebarName');
     const sidebarUserId = document.getElementById('sidebarUserId');
     const sidebarAvatar = document.getElementById('sidebarAvatar');
     const referralBadge = document.getElementById('referralBadge');
-
     if (sidebarName) sidebarName.textContent = name;
-    if (sidebarUserId) sidebarUserId.textContent = 'ID: ' + username.substring(0, 20) + (username.length > 20 ? '...' : '');
-    if (sidebarAvatar) sidebarAvatar.textContent = name.charAt(0).toUpperCase();
+    if (sidebarUserId) sidebarUserId.textContent = 'ID: ' + (uid || userData.uid || userData.username || '---');
+    if (sidebarAvatar) sidebarAvatar.textContent = (name.trim().charAt(0) || 'U').toUpperCase();
     if (referralBadge) referralBadge.textContent = userData.totalReferrals || 0;
 }
+
+// Live balances of the 3 withdrawable wallets (tiny nodes)
+let liveOffs = [];
+function attachLiveBalances(uid) {
+    liveOffs.forEach((f) => { try { f(); } catch (_) {} });
+    liveOffs = WALLET_ORDER.map((w) => onValue(ref(db, `users/${uid}/${w}`), (s) => {
+        if (!state.userData) return;
+        const v = roundTo8(s.exists() ? s.val() : 0);
+        if (v === roundTo8(state.userData[w])) return;
+        state.userData[w] = v;
+        const cfg = WITHDRAW_CONFIG[w];
+        const el = document.getElementById('bal_' + w);
+        if (el) el.innerHTML = `${escapeHtml(fmtAmt(v, cfg))} <small>${cfg.currency}</small>`;
+        const opt = document.querySelector(`.wd-option[data-wallet="${w}"] .o-bal`);
+        if (opt) opt.textContent = `${fmtAmt(v, cfg)} ${cfg.currency}`;
+        if (document.getElementById('selectedWallet')?.value === w) {
+            const avail = document.getElementById('availableBalance');
+            if (avail) avail.textContent = `${fmtAmt(v, cfg)} ${cfg.currency}`;
+            updateFeePreview();
+        }
+    }));
+}
+window.addEventListener('pagehide', () => liveOffs.forEach((f) => { try { f(); } catch (_) {} }));
 
 // ============================================================
 // 🔥 MAIN
@@ -1641,12 +1712,19 @@ onAuthStateChanged(auth, async (user) => {
             return;
         }
 
+        if (userData.banned === true || userData.banned === 'true') {
+            showToast('Your account has been banned. Please contact support.', 'error');
+            try { await signOut(auth); } catch (_) {}
+            setTimeout(() => window.location.replace('login.html'), 1500);
+            return;
+        }
+
         state.user = user;
         state.userData = userData;
         state.withdrawals = withdrawals;
-
-        fillSidebar(userData);
+        fillSidebar(userData, user.uid);
         refreshUI();
+        attachLiveBalances(user.uid);
         attachPasswordEyeToggles();
 
         // One-time legacy index build — in background, never blocks the page
