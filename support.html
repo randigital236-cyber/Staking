@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#060a14">
+  <title>Support Center - RND Staking</title>
+
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2322c55e'/%3E%3Cpath d='M22 46V18h12c6 0 10 3.6 10 9 0 4-2.2 6.8-5.8 8L45 46h-7.4l-5.6-10H29v10zm7-16h4.6c2.4 0 3.9-1.2 3.9-3.2s-1.5-3.2-3.9-3.2H29z' fill='%23061a10'/%3E%3C/svg%3E">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+
+  <!-- Shared app shell + page styles -->
+  <link rel="stylesheet" href="dashboard.css?v=20261203">
+  <link rel="stylesheet" href="support.css?v=20261203">
+
+  <script type="importmap">
+  {
+    "imports": {
+      "firebase/app": "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js",
+      "firebase/auth": "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js",
+      "firebase/database": "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js"
+    }
+  }
+  </script>
+</head>
+<body class="support-body">
+
+<div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
+
+<header class="sp-top">
+  <a href="index.html" class="sp-brand"><span class="logo">R</span><b>RND Staking</b></a>
+  <div id="topAction"><a href="login.html" class="btn-outline-custom"><i class="bi bi-box-arrow-in-right"></i> Login</a></div>
+</header>
+
+<main class="sp-wrap">
+  <section class="sp-hero">
+    <span class="sp-eyebrow"><i class="bi bi-headset"></i> Support Center</span>
+    <h1>How can we help?</h1>
+    <p>Send us your issue and track the reply here. We usually reply within 24 hours (Mon–Sat, 9 AM – 6 PM IST).</p>
+  </section>
+
+  <div class="sp-grid">
+    <!-- ====== NEW TICKET ====== -->
+    <section class="card-glass">
+      <div class="section-head"><h2><i class="bi bi-envelope-paper"></i>New support ticket</h2></div>
+
+      <div class="sp-done" id="doneBox" hidden>
+        <i class="bi bi-check-circle-fill"></i>
+        <div><b>Ticket sent!</b><span>Ticket number <code id="doneNo"></code>. Replies appear under "My tickets".</span></div>
+        <button type="button" class="sp-x" id="doneClose" aria-label="Close"><i class="bi bi-x-lg"></i></button>
+      </div>
+
+      <form id="supportForm" novalidate>
+        <div class="sp-row">
+          <div>
+            <label class="form-label" for="supportUserId">User ID <span class="req">*</span></label>
+            <input type="text" id="supportUserId" class="form-control-custom mono" placeholder="Your User ID" autocomplete="off" spellcheck="false">
+            <span class="form-hint user-only"><i class="bi bi-lock"></i> Filled from your login</span>
+          </div>
+          <div>
+            <label class="form-label" for="supportName">Name <span class="req">*</span></label>
+            <input type="text" id="supportName" class="form-control-custom" placeholder="Your full name" autocomplete="name">
+          </div>
+        </div>
+        <label class="form-label" for="supportEmail">Registered email <span class="req">*</span></label>
+        <input type="email" id="supportEmail" class="form-control-custom" placeholder="you@email.com" autocomplete="email">
+        <span class="form-hint guest-only">Use the same email later to see your tickets.</span>
+
+        <label class="form-label" for="supportCategory">Category <span class="req">*</span></label>
+        <select id="supportCategory" class="form-control-custom">
+          <option value="">Select a category</option>
+          <option value="Deposit Issue">💰 Deposit Issue</option>
+          <option value="Withdrawal Issue">💳 Withdrawal Issue</option>
+          <option value="Buy Package">📦 Buy Package</option>
+          <option value="Swap">🔁 Swap</option>
+          <option value="Transfer">🔄 Transfer</option>
+          <option value="Referral">👥 Referral</option>
+          <option value="Rank Reward">🏆 Rank Reward</option>
+          <option value="Login Problem">🔐 Login Problem</option>
+          <option value="Registration Problem">📝 Registration Problem</option>
+          <option value="RND Release Issue">🪙 RND Release Issue</option>
+          <option value="Wallet Balance Issue">💼 Wallet Balance Issue</option>
+          <option value="Transaction Issue">📄 Transaction Issue</option>
+          <option value="Technical Support">⚙️ Technical Support</option>
+          <option value="Bug Report">🐞 Bug Report</option>
+          <option value="Account Issue">👤 Account Issue</option>
+          <option value="Other">📌 Other</option>
+        </select>
+
+        <label class="form-label" for="supportSubject">Subject <span class="req">*</span></label>
+        <input type="text" id="supportSubject" class="form-control-custom" placeholder="Short title of the problem">
+
+        <label class="form-label" for="supportMessage">Message <span class="req">*</span></label>
+        <textarea id="supportMessage" class="form-control-custom sp-text" rows="6" placeholder="Describe the problem. For deposits / withdrawals please add the amount, date and transaction hash."></textarea>
+        <div class="sp-count" id="msgCount">0 / 2000</div>
+        <div class="sp-warn"><i class="bi bi-shield-exclamation"></i> Never share your password, transfer password or wallet private key. Support will never ask for them.</div>
+
+        <div class="form-msg" id="formMsg" role="alert"></div>
+        <button type="submit" class="btn-primary-custom sp-btn" id="submitBtn"><i class="bi bi-send"></i> Submit Ticket</button>
+      </form>
+    </section>
+
+    <!-- ====== MY TICKETS ====== -->
+    <section class="card-glass">
+      <div class="section-head"><h2><i class="bi bi-ticket-detailed"></i>My tickets <span class="sp-badge" id="ticketCount"></span></h2><span class="sp-live"><span class="pulse"></span> Live</span></div>
+      <form class="sp-track" id="trackForm" hidden novalidate>
+        <input type="text" id="trackUserId" class="form-control-custom mono" placeholder="User ID" maxlength="64" autocomplete="off" spellcheck="false" aria-label="User ID">
+        <input type="email" id="trackEmail" class="form-control-custom" placeholder="Email used on the ticket" maxlength="100" aria-label="Email">
+        <button type="submit" class="btn-outline-custom"><i class="bi bi-search"></i> Show</button>
+      </form>
+      <div id="ticketsList"><div class="empty"><span class="spinner-border spinner-border-sm"></span> Loading...</div></div>
+    </section>
+  </div>
+
+  <footer class="sp-foot">© <span class="js-year">2026</span> Ran Digital (RND) • staking.randigital.in</footer>
+</main>
+
+<script>
+  document.querySelectorAll('.js-year').forEach(function (el) { el.textContent = String(new Date().getFullYear()); });
+</script>
+<script type="module" src="support.js?v=20261203"></script>
+</body>
+</html>

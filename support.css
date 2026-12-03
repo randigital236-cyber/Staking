@@ -1,0 +1,81 @@
+/* =========================================================
+   RND Staking - Support Center (v3, 2026 redesign)
+   Uses tokens / cards / buttons / toasts from dashboard.css.
+   Stand-alone layout (works logged in AND logged out).
+   ========================================================= */
+.support-body{margin:0;min-height:100vh;background:radial-gradient(900px 500px at 85% -10%,var(--rnd-green-soft),transparent 60%),var(--rnd-bg);color:var(--rnd-text)}
+[hidden]{display:none!important}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace}
+.sp-top{position:sticky;top:0;z-index:20;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px clamp(14px,4vw,32px);background:rgba(6,10,20,.82);backdrop-filter:blur(10px);border-bottom:1px solid var(--rnd-border)}
+.sp-brand{display:flex;align-items:center;gap:10px;color:var(--rnd-text);text-decoration:none}
+.sp-brand .logo{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;font:800 1.05rem var(--rnd-font-display);color:#04140b;background:linear-gradient(135deg,var(--rnd-mint),var(--rnd-green-2))}
+.sp-brand b{font:800 1.05rem var(--rnd-font-display)}
+#topAction a{height:40px;padding:0 16px;text-decoration:none;display:inline-flex;align-items:center;gap:8px}
+.sp-wrap{max-width:1200px;margin:0 auto;padding:28px clamp(14px,4vw,32px) 40px}
+.sp-hero{text-align:center;margin-bottom:26px}
+.sp-eyebrow{display:inline-flex;gap:6px;align-items:center;padding:6px 14px;border-radius:99px;font-size:.74rem;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--rnd-mint);background:var(--rnd-green-soft)}
+.sp-hero h1{font:800 clamp(1.7rem,4.5vw,2.5rem) var(--rnd-font-display);margin:14px 0 8px}
+.sp-hero p{color:var(--rnd-muted);max-width:560px;margin:0 auto;font-size:.92rem}
+.sp-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;align-items:start}
+.sp-grid>*{min-width:0}
+.sp-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+.sp-row>div{min-width:0}
+.form-label{display:block;font-size:.84rem;font-weight:600;margin:14px 0 8px}
+.sp-row .form-label{margin-top:0}
+.req{color:var(--rnd-red)}
+.form-hint{display:block;margin-top:6px;font-size:.74rem;color:var(--rnd-dim)}
+.user-only{display:none}
+.is-user .user-only{display:block}
+.is-user .guest-only{display:none}
+input[readonly].form-control-custom{opacity:.75;cursor:not-allowed}
+.sp-text{min-height:140px;resize:vertical;line-height:1.5}
+.sp-count{text-align:right;font-size:.72rem;color:var(--rnd-dim);margin-top:4px}
+.sp-warn{display:flex;gap:8px;margin-top:12px;padding:10px 12px;border-radius:12px;font-size:.78rem;background:var(--rnd-gold-soft);color:var(--rnd-gold)}
+.form-msg{display:none;margin-top:12px;padding:9px 12px;border-radius:10px;font-size:.82rem}
+.form-msg.show{display:block}
+.form-msg.error{color:var(--rnd-red);background:var(--rnd-red-soft)}
+.sp-btn{width:100%;height:52px;margin-top:16px}
+.sp-btn:disabled{opacity:.6;cursor:not-allowed;transform:none;box-shadow:none}
+.sp-done{display:flex;align-items:flex-start;gap:12px;margin-bottom:16px;padding:12px 14px;border-radius:12px;background:var(--rnd-green-soft);color:var(--rnd-green)}
+.sp-done>i{font-size:1.3rem}
+.sp-done>div{flex:1;min-width:0}
+.sp-done b{display:block;color:var(--rnd-text)}
+.sp-done span{font-size:.82rem;color:var(--rnd-muted)}
+.sp-done code{color:var(--rnd-mint)}
+.sp-x{border:0;background:none;color:var(--rnd-muted);cursor:pointer}
+
+.sp-badge{margin-left:6px;padding:2px 8px;border-radius:99px;font-size:.72rem;background:var(--rnd-green-soft);color:var(--rnd-mint)}
+.sp-badge:empty{display:none}
+.sp-live{display:inline-flex;align-items:center;gap:6px;font-size:.76rem;font-weight:700;color:var(--rnd-green)}
+.sp-live .pulse{width:8px;height:8px;border-radius:50%;background:var(--rnd-green);box-shadow:0 0 0 0 var(--rnd-green);animation:spPulse 1.8s infinite}
+@keyframes spPulse{70%{box-shadow:0 0 0 8px transparent}100%{box-shadow:0 0 0 0 transparent}}
+.sp-track{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) auto;gap:8px;margin-bottom:14px}
+.sp-track button{height:auto;padding:0 14px;white-space:nowrap}
+.empty{padding:26px 10px;text-align:center;color:var(--rnd-dim);font-size:.86rem}
+.empty i{display:block;font-size:1.6rem;margin-bottom:8px;color:var(--rnd-border-2)}
+#ticketsList{display:grid;gap:12px;max-height:900px;overflow:auto}
+.tk{padding:14px;border-radius:14px;background:var(--rnd-bg-2);border:1px solid var(--rnd-border)}
+.tk-head{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center}
+.tk-tags{display:flex;gap:6px;flex-wrap:wrap}
+.tk-st,.tk-cat{padding:3px 10px;border-radius:99px;font-size:.7rem;font-weight:700;text-transform:capitalize}
+.tk-st{background:var(--rnd-gold-soft);color:var(--rnd-gold)}
+.tk-st.resolved,.tk-st.closed{background:var(--rnd-green-soft);color:var(--rnd-green)}
+.tk-st.in_progress,.tk-st.replied,.tk-st.pending{background:var(--rnd-blue-soft);color:var(--rnd-blue)}
+.tk-st.rejected{background:var(--rnd-red-soft);color:var(--rnd-red)}
+.tk-cat{background:var(--rnd-surface-2);color:var(--rnd-muted)}
+.tk-no{font:600 .72rem ui-monospace,Menlo,Consolas,monospace;color:var(--rnd-dim)}
+.tk-sub{font-size:.95rem;margin:10px 0 4px;overflow-wrap:anywhere}
+.tk-msg{font-size:.84rem;color:var(--rnd-muted);margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.tk-date{font-size:.72rem;color:var(--rnd-dim);margin-top:8px}
+.tk-reply{margin-top:12px;padding:10px 12px;border-radius:12px;border-left:3px solid var(--rnd-green);background:var(--rnd-green-soft)}
+.tk-reply-l{font-size:.74rem;font-weight:700;color:var(--rnd-green);margin-bottom:4px}
+.tk-reply p{margin:0;font-size:.86rem;white-space:pre-wrap;overflow-wrap:anywhere}
+.tk-wait{margin-top:10px;font-size:.76rem;color:var(--rnd-dim)}
+.sp-foot{text-align:center;margin-top:30px;font-size:.76rem;color:var(--rnd-dim)}
+
+@media (max-width:900px){.sp-grid{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:560px){
+  .sp-row,.sp-track{grid-template-columns:minmax(0,1fr)}
+  .sp-track button{height:46px}
+  .sp-brand b{display:none}
+}
