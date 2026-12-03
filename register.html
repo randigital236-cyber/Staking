@@ -1,108 +1,162 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=yes">
-    <title>Register - RND Staking</title>
-    
-    <!-- Bootstrap & Icons -->
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0-alpha1/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-    
-    <!-- Google Fonts -->
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
-    
-    <!-- Main CSS -->
-    <link rel="stylesheet" href="register.css">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="description" content="Create your RND Staking account and start staking RND tokens with daily automatic release.">
+  <meta name="robots" content="noindex, follow">
+  <meta name="theme-color" content="#060a14">
+  <title>Register - RND Staking</title>
+
+  <!-- Favicon (same as index.html) -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2322c55e'/%3E%3Cpath d='M22 46V18h12c6 0 10 3.6 10 9 0 4-2.2 6.8-5.8 8L45 46h-7.4l-5.6-10H29v10zm7-16h4.6c2.4 0 3.9-1.2 3.9-3.2s-1.5-3.2-3.9-3.2H29z' fill='%23061a10'/%3E%3C/svg%3E">
+
+  <!-- Preconnect for performance -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+
+  <!-- Fonts & Icons -->
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+
+  <!-- Styles (version tag forces browsers to load the new file, not an old cached copy) -->
+  <link rel="stylesheet" href="register.css?v=20261203">
+
+  <!-- Firebase import map (must be before module script) -->
+  <script type="importmap">
+  {
+    "imports": {
+      "firebase/app": "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js",
+      "firebase/auth": "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js",
+      "firebase/database": "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js"
+    }
+  }
+  </script>
 </head>
 <body>
 
-<div class="toast-container" id="toastContainer"></div>
+  <!-- Toast notifications (used by register.js) -->
+  <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
 
-<div class="register-container">
-    <div class="card-glass">
-        <div class="text-center mb-4">
-            <div class="logo-text">RND<span>Staking</span></div>
-            <p class="text-muted small">Create your account to start staking</p>
-        </div>
+  <div class="auth-shell">
 
+    <!-- ====== LEFT: BRAND PANEL (desktop) ====== -->
+    <aside class="auth-aside" aria-hidden="true">
+      <a class="brand" href="index.html" tabindex="-1">
+        <span class="brand-mark">R</span><span>RND Staking</span>
+      </a>
+
+      <div class="aside-copy">
+        <h2>Start staking with <span>RND</span> today</h2>
+        <p>Create your free account, deposit USDT and choose a 6, 12 or 18 month plan with up to 100% bonus.</p>
+        <ul class="aside-list">
+          <li><i class="bi bi-graph-up-arrow"></i>Up to 100% bonus on staked RND</li>
+          <li><i class="bi bi-clock-history"></i>Daily automatic release with pending release support</li>
+          <li><i class="bi bi-people"></i>Earn 8% • 4% • 2% • 1% • 1% from your network</li>
+        </ul>
+      </div>
+
+      <div class="aside-foot">&copy; <span class="js-year">2026</span> Ran Digital (RND) • staking.randigital.in</div>
+    </aside>
+
+    <!-- ====== RIGHT: REGISTER FORM ====== -->
+    <main class="auth-main">
+      <div class="auth-card">
+
+        <a class="brand mobile-brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">R</span><span>RND Staking</span>
+        </a>
+
+        <a class="back-link" href="index.html"><i class="bi bi-arrow-left" aria-hidden="true"></i>Back to home</a>
+
+        <h1>Create account</h1>
+        <p class="sub">Create your account to start staking.</p>
+
+        <!-- Register Form (IDs required by register.js) -->
         <form id="registerForm" novalidate>
-            <div class="mb-3">
-                <label class="form-label">Full Name <span class="required">*</span></label>
-                <div class="input-wrapper">
-                    <i class="bi bi-person input-icon"></i>
-                    <input type="text" id="regName" class="form-control form-control-custom" placeholder="Enter your full name" required>
-                </div>
-            </div>
-            
-            <div class="mb-3">
-                <label class="form-label">Email Address <span class="required">*</span></label>
-                <div class="input-wrapper">
-                    <i class="bi bi-envelope input-icon"></i>
-                    <input type="email" id="regEmail" class="form-control form-control-custom" placeholder="you@example.com" required>
-                </div>
-            </div>
-            
-            <div class="mb-3">
-                <label class="form-label">Password <span class="required">*</span></label>
-                <div class="input-wrapper">
-                    <i class="bi bi-lock input-icon"></i>
-                    <input type="password" id="regPassword" class="form-control form-control-custom" placeholder="Min. 8 chars, 1 uppercase, 1 symbol" required minlength="8">
-                    <button type="button" class="toggle-password" id="togglePassword" aria-label="Show password">
-                        <i class="bi bi-eye"></i>
-                    </button>
-                </div>
-            </div>
 
-            <div class="mb-3">
-                <label class="form-label">Confirm Password <span class="required">*</span></label>
-                <div class="input-wrapper">
-                    <i class="bi bi-lock-fill input-icon"></i>
-                    <input type="password" id="regConfirmPassword" class="form-control form-control-custom" placeholder="Re-enter your password" required>
-                    <button type="button" class="toggle-password" id="toggleConfirmPassword" aria-label="Show confirm password">
-                        <i class="bi bi-eye"></i>
-                    </button>
-                </div>
+          <div class="form-group">
+            <label class="form-label" for="regName">Full Name <span class="required">*</span></label>
+            <div class="input-wrapper">
+              <i class="bi bi-person input-icon" aria-hidden="true"></i>
+              <input type="text" id="regName" class="form-control-custom" placeholder="Enter your full name" autocomplete="name" maxlength="60" required>
             </div>
-            
-            <div class="mb-3">
-                <label class="form-label">
-                    Referral Code 
-                    <span class="optional-badge">Optional</span>
-                </label>
-                <div class="input-wrapper">
-                    <i class="bi bi-gift input-icon"></i>
-                    <input type="text" id="regRef" class="form-control form-control-custom" placeholder="Enter referrer's User ID">
-                </div>
-                <div class="referral-notice" id="referralNotice">
-                    <i class="bi bi-info-circle me-1"></i> 
-                    <span id="referralNoticeText">Enter referrer's User ID if you have one</span>
-                </div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="regEmail">Email Address <span class="required">*</span></label>
+            <div class="input-wrapper">
+              <i class="bi bi-envelope input-icon" aria-hidden="true"></i>
+              <input type="email" id="regEmail" class="form-control-custom" placeholder="you@example.com" autocomplete="email" inputmode="email" autocapitalize="off" spellcheck="false" required>
             </div>
-            
-            <button type="submit" class="btn-primary-custom" id="registerBtn">
-                Create Account <i class="bi bi-arrow-right ms-1"></i>
-            </button>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="regPassword">Password <span class="required">*</span></label>
+            <div class="input-wrapper">
+              <i class="bi bi-lock input-icon" aria-hidden="true"></i>
+              <input type="password" id="regPassword" class="form-control-custom" placeholder="Create a strong password" autocomplete="new-password" minlength="8" required aria-describedby="pwRules">
+              <button type="button" class="toggle-password" id="togglePassword" aria-label="Show password">
+                <i class="bi bi-eye"></i>
+              </button>
+            </div>
+            <div class="pw-meter" id="pwMeter" data-score="0" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+            <ul class="pw-rules" id="pwRules">
+              <li data-rule="len"><i class="bi bi-circle" aria-hidden="true"></i>At least 8 characters</li>
+              <li data-rule="upper"><i class="bi bi-circle" aria-hidden="true"></i>One uppercase letter</li>
+              <li data-rule="lower"><i class="bi bi-circle" aria-hidden="true"></i>One lowercase letter</li>
+              <li data-rule="num"><i class="bi bi-circle" aria-hidden="true"></i>One number</li>
+              <li data-rule="sym"><i class="bi bi-circle" aria-hidden="true"></i>One symbol (@ # $ % ! etc.)</li>
+              <li data-rule="space"><i class="bi bi-circle" aria-hidden="true"></i>No spaces</li>
+            </ul>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="regConfirmPassword">Confirm Password <span class="required">*</span></label>
+            <div class="input-wrapper">
+              <i class="bi bi-lock-fill input-icon" aria-hidden="true"></i>
+              <input type="password" id="regConfirmPassword" class="form-control-custom" placeholder="Re-enter your password" autocomplete="new-password" required>
+              <button type="button" class="toggle-password" id="toggleConfirmPassword" aria-label="Show confirm password">
+                <i class="bi bi-eye"></i>
+              </button>
+            </div>
+            <div class="field-hint" id="confirmHint" aria-live="polite"></div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="regRef">Referral Code <span class="optional-badge">Optional</span></label>
+            <div class="input-wrapper">
+              <i class="bi bi-gift input-icon" aria-hidden="true"></i>
+              <input type="text" id="regRef" class="form-control-custom" placeholder="Enter referrer's User ID" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="200">
+            </div>
+            <div class="referral-notice" id="referralNotice">
+              <i class="bi bi-info-circle" aria-hidden="true"></i>
+              <span id="referralNoticeText">Enter referrer's User ID if you have one</span>
+            </div>
+          </div>
+
+          <button type="submit" class="btn-primary-custom" id="registerBtn">
+            <span class="btn-text">Create Account <i class="bi bi-arrow-right"></i></span>
+          </button>
+
+          <p class="terms-note">Please check the referral code carefully before creating your account.</p>
         </form>
 
-        <p class="text-center mt-4 text-muted small">
-            Already have an account? <a href="login.html" class="text-link">Login</a>
-        </p>
-    </div>
-</div>
+        <div class="divider">Already registered?</div>
+        <p class="footer-text">Already have an account? <a href="login.html" class="text-link">Sign in</a></p>
 
-<!-- ====== SCRIPTS ====== -->
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0-alpha1/dist/js/bootstrap.bundle.min.js"></script>
-<script type="importmap">
-{
-    "imports": {
-        "firebase/app": "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js",
-        "firebase/auth": "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js",
-        "firebase/database": "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js"
-    }
-}
-</script>
-<script type="module" src="register.js"></script>
+        <div class="secure-note"><i class="bi bi-shield-check" aria-hidden="true"></i>Secured with Firebase Authentication</div>
+      </div>
+    </main>
+  </div>
 
+  <script>
+    document.querySelectorAll('.js-year').forEach(function (el) { el.textContent = String(new Date().getFullYear()); });
+  </script>
+
+  <!-- Firebase + App logic -->
+  <script type="module" src="register.js?v=20261203"></script>
 </body>
 </html>
