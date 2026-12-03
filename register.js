@@ -1,10 +1,25 @@
 // ============================================================
-// RND STAKING - REGISTER.JS (v3 - Strong Password + Confirm Password)
+// RND STAKING - REGISTER.JS (v4, 2026 redesign)
+//
+// What changed vs. v3:
+// - Firebase cost: referrer + upline lookups now read only small
+//   fields (referralCode / referredBy) instead of downloading each
+//   upline member's WHOLE user record. Index lookups
+//   (referralCodes / usernames) are tried before any query.
+// - Password rule bug fixed: v3 rejected valid symbols such as
+//   "_" "-" "." "+" etc. Any symbol is now accepted (no spaces).
+// - Live password checklist + confirm-password hint.
+// - Referral code from a ?ref= link is remembered for this browser
+//   session, so it is not lost if the visitor opens other pages first.
+// - New accounts also get swapWallet: 0 (for the new Swap Wallet)
+//   and a referralCodes/{code} index entry (cheap future lookups).
+// - Same Firebase project, same user fields, same upline counters,
+//   same rollback (auth user deleted if the database write fails).
 // ============================================================
 
 import { initializeApp } from "firebase/app";
 import { getAuth, createUserWithEmailAndPassword, updateProfile, deleteUser } from "firebase/auth";
-import { getDatabase, ref, get, update, query, orderByChild, equalTo, increment } from "firebase/database";
+import { getDatabase, ref, get, update, query, orderByChild, equalTo, limitToFirst, increment } from "firebase/database";
 
 const firebaseConfig = {
   apiKey: "AIzaSyAz-TLmOhiy-_vHHmIjW8gyIOqTR_PT9o0",
@@ -22,33 +37,48 @@ const auth = getAuth(app);
 const db = getDatabase(app);
 
 const MAX_LEVELS = 5;
+const REF_STORAGE_KEY = 'rnd_ref_code';
+const DASHBOARD_URL = 'dashboard.html';
+const BTN_IDLE_HTML = '<span class="btn-text">Create Account <i class="bi bi-arrow-right"></i></span>';
+const BTN_BUSY_HTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span> Creating Account...';
+const BTN_DONE_HTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span> Opening dashboard...';
+
+const $ = (id) => document.getElementById(id);
 
 // ============================================================
-// TOAST SYSTEM
+// TOAST SYSTEM (plain text only = XSS safe)
 // ============================================================
 function showToast(message, type = 'success') {
-    const container = document.getElementById('toastContainer');
+    const container = $('toastContainer');
     if (!container) return;
 
+    const icons = {
+        success: 'bi-check-circle-fill text-success',
+        error: 'bi-exclamation-triangle-fill text-danger',
+        info: 'bi-info-circle-fill text-info'
+    };
+    const kind = icons[type] ? type : 'info';
+
     const toast = document.createElement('div');
-    toast.className = `toast-custom ${type}`;
+    toast.className = `toast-custom ${kind}`;
+    toast.setAttribute('role', kind === 'error' ? 'alert' : 'status');
 
     const icon = document.createElement('i');
-    icon.className = 'bi ' + (type === 'success'
-        ? 'bi-check-circle-fill text-success'
-        : 'bi-exclamation-triangle-fill text-danger');
+    icon.className = 'bi ' + icons[kind];
+    icon.setAttribute('aria-hidden', 'true');
 
     const msg = document.createElement('span');
     msg.className = 'toast-msg';
-    msg.textContent = message;
+    msg.textContent = String(message);
 
     toast.appendChild(icon);
     toast.appendChild(msg);
+    while (container.children.length >= 3) container.firstElementChild.remove();
     container.appendChild(toast);
 
     setTimeout(() => {
         toast.style.opacity = '0';
-        toast.style.transform = 'translateX(100%)';
+        toast.style.transform = 'translateX(30px)';
         setTimeout(() => toast.remove(), 300);
     }, 6000);
 }
@@ -58,14 +88,15 @@ function showToast(message, type = 'success') {
 // ============================================================
 function sanitizeName(raw) {
     return (raw || '')
-        .replace(/[<>]/g, '')
+        .replace(/[<>"'`\\]/g, '')
+        .replace(/[\u0000-\u001F\u007F]/g, '')
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, 60);
 }
 
 function isValidFirebaseKey(key) {
-    return typeof key === 'string' && key.length > 0 && !/[.#$\[\]\/]/.test(key);
+    return typeof key === 'string' && key.length > 0 && key.length <= 128 && !/[.#$\[\]\/]/.test(key);
 }
 
 function extractRefCode(raw) {
@@ -78,7 +109,7 @@ function extractRefCode(raw) {
             if (r) value = r.trim();
         } catch (_) { /* ignore */ }
     }
-    return value;
+    return value.slice(0, 128);
 }
 
 function appError(code, message) {
@@ -87,126 +118,229 @@ function appError(code, message) {
     return err;
 }
 
-// ============================================================
-// PASSWORD TOGGLE
-// ============================================================
-const togglePassword = document.getElementById('togglePassword');
-if (togglePassword) {
-    togglePassword.addEventListener('click', function () {
-        const input = document.getElementById('regPassword');
-        const icon = this.querySelector('i');
-        if (input.type === 'password') {
-            input.type = 'text';
-            icon.classList.replace('bi-eye', 'bi-eye-slash');
-        } else {
-            input.type = 'password';
-            icon.classList.replace('bi-eye-slash', 'bi-eye');
-        }
-    });
+function safeStorageGet(key) {
+    try { return sessionStorage.getItem(key) || ''; } catch (_) { return ''; }
 }
-
-const toggleConfirmPassword = document.getElementById('toggleConfirmPassword');
-if (toggleConfirmPassword) {
-    toggleConfirmPassword.addEventListener('click', function () {
-        const input = document.getElementById('regConfirmPassword');
-        const icon = this.querySelector('i');
-        if (input.type === 'password') {
-            input.type = 'text';
-            icon.classList.replace('bi-eye', 'bi-eye-slash');
-        } else {
-            input.type = 'password';
-            icon.classList.replace('bi-eye-slash', 'bi-eye');
-        }
-    });
+function safeStorageSet(key, val) {
+    try { sessionStorage.setItem(key, val); } catch (_) { /* ignore */ }
+}
+function safeStorageRemove(key) {
+    try { sessionStorage.removeItem(key); } catch (_) { /* ignore */ }
 }
 
 // ============================================================
-// REFERRAL FROM URL
+// PASSWORD RULES
+// (same strength as before: 8+ chars, upper, lower, number, symbol.
+//  Bug fix: ANY symbol is accepted now, spaces are not.)
+// ============================================================
+const PW_RULES = {
+    len:   (p) => p.length >= 8,
+    upper: (p) => /[A-Z]/.test(p),
+    lower: (p) => /[a-z]/.test(p),
+    num:   (p) => /\d/.test(p),
+    sym:   (p) => /[^A-Za-z0-9\s]/.test(p),
+    space: (p) => p.length > 0 && !/\s/.test(p)
+};
+
+function checkPassword(p) {
+    const result = {};
+    let passed = 0;
+    for (const [key, fn] of Object.entries(PW_RULES)) {
+        result[key] = fn(p);
+        if (result[key]) passed++;
+    }
+    result.allOk = passed === Object.keys(PW_RULES).length;
+    result.passed = passed;
+    return result;
+}
+
+function renderPasswordState() {
+    const p = $('regPassword')?.value || '';
+    const r = checkPassword(p);
+
+    document.querySelectorAll('#pwRules li').forEach((li) => {
+        const ok = !!r[li.dataset.rule];
+        li.classList.toggle('ok', ok);
+        const i = li.querySelector('i');
+        if (i) i.className = 'bi ' + (ok ? 'bi-check-circle-fill' : 'bi-circle');
+    });
+
+    const meter = $('pwMeter');
+    if (meter) {
+        let score = 0;
+        if (p.length) score = r.allOk ? 4 : Math.max(1, Math.min(3, Math.floor(r.passed / 2)));
+        meter.dataset.score = String(score);
+    }
+
+    const input = $('regPassword');
+    if (input) {
+        input.classList.toggle('is-valid', r.allOk);
+        input.classList.toggle('is-invalid', p.length > 0 && !r.allOk && document.activeElement !== input);
+    }
+    renderConfirmState();
+}
+
+function renderConfirmState() {
+    const p = $('regPassword')?.value || '';
+    const c = $('regConfirmPassword')?.value || '';
+    const hint = $('confirmHint');
+    const input = $('regConfirmPassword');
+    if (!hint || !input) return;
+
+    if (!c) {
+        hint.textContent = '';
+        hint.className = 'field-hint';
+        input.classList.remove('is-valid', 'is-invalid');
+        return;
+    }
+    const match = p === c;
+    hint.textContent = match ? 'Passwords match' : 'Passwords do not match';
+    hint.className = 'field-hint ' + (match ? 'ok' : 'error');
+    input.classList.toggle('is-valid', match);
+    input.classList.toggle('is-invalid', !match);
+}
+
+$('regPassword')?.addEventListener('input', renderPasswordState);
+$('regPassword')?.addEventListener('blur', renderPasswordState);
+$('regConfirmPassword')?.addEventListener('input', renderConfirmState);
+
+// ============================================================
+// PASSWORD TOGGLES
+// ============================================================
+function bindToggle(btnId, inputId) {
+    const btn = $(btnId);
+    const input = $(inputId);
+    if (!btn || !input) return;
+    btn.addEventListener('click', () => {
+        const show = input.type === 'password';
+        input.type = show ? 'text' : 'password';
+        btn.innerHTML = show ? '<i class="bi bi-eye-slash"></i>' : '<i class="bi bi-eye"></i>';
+        btn.setAttribute('aria-label', (show ? 'Hide' : 'Show') + (inputId === 'regPassword' ? ' password' : ' confirm password'));
+    });
+}
+bindToggle('togglePassword', 'regPassword');
+bindToggle('toggleConfirmPassword', 'regConfirmPassword');
+
+// ============================================================
+// REFERRAL FROM URL (remembered for this browser session)
 // ============================================================
 let referralCodeFromURL = '';
-const urlParams = new URLSearchParams(window.location.search);
-const refFromURL = urlParams.get('ref');
+const refInput = $('regRef');
 
-if (refFromURL) {
-    referralCodeFromURL = refFromURL.trim();
-    document.getElementById('regRef').value = referralCodeFromURL;
-    document.getElementById('referralNoticeText').textContent = '✅ Referral code auto-filled from link!';
-    document.getElementById('referralNotice').className = 'referral-notice active';
+function setReferralNotice(text, state) {
+    const notice = $('referralNotice');
+    const noticeText = $('referralNoticeText');
+    if (noticeText) noticeText.textContent = text;
+    if (notice) notice.className = 'referral-notice' + (state ? ' ' + state : '');
 }
 
-document.getElementById('regRef').addEventListener('input', function () {
-    const val = this.value.trim();
-    const noticeText = document.getElementById('referralNoticeText');
-    const notice = document.getElementById('referralNotice');
-    if (val) {
-        noticeText.textContent = '📌 Referral code: ' + val;
-        notice.className = 'referral-notice active';
+(function initReferral() {
+    const urlRef = extractRefCode(new URLSearchParams(window.location.search).get('ref') || '');
+    if (urlRef) {
+        referralCodeFromURL = urlRef;
+        safeStorageSet(REF_STORAGE_KEY, urlRef);
     } else {
-        noticeText.textContent = "Enter referrer's User ID if you have one";
-        notice.className = 'referral-notice';
+        referralCodeFromURL = extractRefCode(safeStorageGet(REF_STORAGE_KEY));
+    }
+
+    if (referralCodeFromURL && refInput) {
+        refInput.value = referralCodeFromURL;
+        setReferralNotice('Referral code auto-filled from your invite link.', 'active');
+    }
+})();
+
+refInput?.addEventListener('input', function () {
+    const val = extractRefCode(this.value);
+    if (val) {
+        setReferralNotice('Referral code: ' + val + ' (checked when you create the account)', 'active');
+    } else {
+        setReferralNotice("Enter referrer's User ID if you have one", '');
     }
 });
 
 // ============================================================
-// REFERRER LOOKUP
+// REFERRER LOOKUP (small reads only)
+// Returns the referrer's uid, or null if not found.
+// Order: direct uid → referralCodes index → usernames index →
+//        indexed query (rare fallback, same as old behaviour).
 // ============================================================
-async function resolveUser(identifier) {
+async function readSmall(path) {
+    const snap = await get(ref(db, path));
+    return snap.exists() ? snap.val() : null;
+}
+
+async function uidExists(uid) {
+    if (!isValidFirebaseKey(uid)) return false;
+    const [code, savedUid, email] = await Promise.all([
+        readSmall(`users/${uid}/referralCode`),
+        readSmall(`users/${uid}/uid`),
+        readSmall(`users/${uid}/email`)
+    ]);
+    return code !== null || savedUid !== null || email !== null;
+}
+
+async function resolveUid(identifier) {
     const id = (identifier || '').trim();
     if (!id) return null;
 
-    if (isValidFirebaseKey(id)) {
-        const snap = await get(ref(db, 'users/' + id));
-        if (snap.exists()) {
-            return { uid: id, data: snap.val() };
+    const candidates = [id];
+    if (id.toUpperCase() !== id) candidates.push(id.toUpperCase());
+
+    // 1. Direct uid (current referral codes are uids)
+    if (await uidExists(id)) return id;
+
+    // 2. referralCodes/{code} → uid  and  usernames/{name} → uid
+    for (const c of candidates) {
+        if (!isValidFirebaseKey(c)) continue;
+        const [byCode, byName] = await Promise.all([
+            readSmall(`referralCodes/${c}`),
+            readSmall(`usernames/${c}`)
+        ]);
+        for (const mapped of [byCode, byName]) {
+            if (typeof mapped === 'string' && await uidExists(mapped)) return mapped;
         }
     }
 
+    // 3. Rare fallback: indexed queries (limited to 1 result)
     const usersRef = ref(db, 'users');
-
-    const codeCandidates = [id];
-    if (id.toUpperCase() !== id) codeCandidates.push(id.toUpperCase());
-    for (const code of codeCandidates) {
-        const snap = await get(query(usersRef, orderByChild('referralCode'), equalTo(code)));
-        if (snap.exists()) {
-            const found = snap.val();
-            const uids = Object.keys(found);
-            if (uids.length > 1) console.warn('⚠️ Duplicate referralCode:', code, uids);
-            return { uid: uids[0], data: found[uids[0]] };
-        }
+    for (const c of candidates) {
+        const snap = await get(query(usersRef, orderByChild('referralCode'), equalTo(c), limitToFirst(1)));
+        if (snap.exists()) return Object.keys(snap.val())[0];
     }
+    const unameSnap = await get(query(usersRef, orderByChild('username'), equalTo(id), limitToFirst(1)));
+    if (unameSnap.exists()) return Object.keys(unameSnap.val())[0];
 
-    const unameSnap = await get(query(usersRef, orderByChild('username'), equalTo(id)));
-    if (unameSnap.exists()) {
-        const found = unameSnap.val();
-        const uids = Object.keys(found);
-        if (uids.length > 1) console.warn('⚠️ Duplicate username:', id, uids);
-        return { uid: uids[0], data: found[uids[0]] };
+    // 4. Last resort for unusual old records that have none of the small fields
+    if (isValidFirebaseKey(id)) {
+        const full = await get(ref(db, `users/${id}`));
+        if (full.exists()) return id;
     }
 
     return null;
 }
 
-async function buildUplineChain(firstReferrer, newUid) {
-    const chain = [firstReferrer];
-    const visited = new Set([newUid, firstReferrer.uid]);
-    let current = firstReferrer;
+// Builds the upline (max 5 levels) reading only referredBy of each member.
+async function buildUplineChain(firstUid, newUid) {
+    const chain = [firstUid];
+    const visited = new Set([newUid, firstUid]);
+    let currentUid = firstUid;
 
     while (chain.length < MAX_LEVELS) {
-        const nextId = current.data && current.data.referredBy;
-        if (!nextId) break;
+        const nextId = await readSmall(`users/${currentUid}/referredBy`);
+        if (!nextId || typeof nextId !== 'string') break;
 
-        const next = await resolveUser(nextId);
-        if (!next) {
+        const nextUid = await resolveUid(nextId);
+        if (!nextUid) {
             console.warn('⚠️ Upline not found, chain stops at level', chain.length, '| id:', nextId);
             break;
         }
-        if (visited.has(next.uid)) {
+        if (visited.has(nextUid)) {
             console.warn('⚠️ Loop detected in referral chain, stopping');
             break;
         }
-        visited.add(next.uid);
-        chain.push(next);
-        current = next;
+        visited.add(nextUid);
+        chain.push(nextUid);
+        currentUid = nextUid;
     }
     return chain;
 }
@@ -215,49 +349,58 @@ async function buildUplineChain(firstReferrer, newUid) {
 // REGISTRATION SUBMIT
 // ============================================================
 let isSubmitting = false;
+const registerBtn = $('registerBtn');
 
-document.getElementById('registerForm').addEventListener('submit', async (e) => {
+function resetButton() {
+    isSubmitting = false;
+    if (registerBtn) {
+        registerBtn.disabled = false;
+        registerBtn.innerHTML = BTN_IDLE_HTML;
+    }
+}
+
+function fail(message, focusId) {
+    showToast(message, 'error');
+    if (focusId) $(focusId)?.focus();
+}
+
+$('registerForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (isSubmitting) return;
 
-    const name = sanitizeName(document.getElementById('regName').value);
-    const email = document.getElementById('regEmail').value.trim().toLowerCase();
-    const pass = document.getElementById('regPassword').value;
-    const confirmPass = document.getElementById('regConfirmPassword').value;
-    const typedRef = extractRefCode(document.getElementById('regRef').value);
-    const registerBtn = document.getElementById('registerBtn');
+    const name = sanitizeName($('regName')?.value);
+    const email = ($('regEmail')?.value || '').trim().toLowerCase();
+    const pass = $('regPassword')?.value || '';
+    const confirmPass = $('regConfirmPassword')?.value || '';
+    const typedRef = extractRefCode(refInput?.value);
 
     // ---------- VALIDATIONS ----------
-    if (!name || name.length < 2) { 
-        showToast('❌ Please enter your full name', 'error'); 
-        return; 
-    }
-    if (!email || !/^\S+@\S+\.\S+$/.test(email)) { 
-        showToast('❌ Please enter a valid email address', 'error'); 
-        return; 
-    }
+    if (!name || name.length < 2) return fail('Please enter your full name.', 'regName');
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail('Please enter a valid email address.', 'regEmail');
 
-    // Strong Password Validation
-    const passwordRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&#])[A-Za-z\d@$!%*?&#]{8,}$/;
-    if (!passwordRegex.test(pass)) {
-        showToast('❌ Password must be at least 8 characters, include 1 uppercase, 1 lowercase, 1 number, and 1 special character (@#$% etc.)', 'error');
-        return;
+    const pw = checkPassword(pass);
+    if (!pw.allOk) {
+        renderPasswordState();
+        return fail('Password must be at least 8 characters with 1 uppercase, 1 lowercase, 1 number and 1 symbol, and no spaces.', 'regPassword');
     }
-
     if (pass !== confirmPass) {
-        showToast('❌ Passwords do not match!', 'error');
-        return;
+        renderConfirmState();
+        return fail('Passwords do not match.', 'regConfirmPassword');
     }
 
     // ---------- REGISTRATION PROCESS ----------
     isSubmitting = true;
-    registerBtn.disabled = true;
-    registerBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Creating Account...';
+    if (registerBtn) {
+        registerBtn.disabled = true;
+        registerBtn.innerHTML = BTN_BUSY_HTML;
+    }
 
     let createdUser = null;
 
     try {
-        // 1. Firebase Auth में account बनाओ
+        // 1. Create the Firebase Auth account
+        //    (database reads need a signed-in user, so the referrer is
+        //     checked right after; on any problem the account is rolled back)
         const cred = await createUserWithEmailAndPassword(auth, email, pass);
         createdUser = cred.user;
         const uid = cred.user.uid;
@@ -268,25 +411,27 @@ document.getElementById('registerForm').addEventListener('submit', async (e) => 
             console.warn('updateProfile failed (non-fatal):', profileErr);
         }
 
-        // 2. Referrer और उसकी upline चेन तैयार करो
-        const finalRefCode = typedRef || referralCodeFromURL || '';
+        // 2. Resolve referrer and upline (small reads only)
+        const finalRefCode = typedRef || '';
         let chain = [];
         let referredByValue = '';
 
         if (finalRefCode) {
-            const referrer = await resolveUser(finalRefCode);
-            if (!referrer) {
-                throw appError('app/invalid-referral',
-                    '❌ Referral code not found. Please check it or leave it empty.');
+            const referrerUid = await resolveUid(finalRefCode);
+            if (!referrerUid) {
+                throw appError('app/invalid-referral', 'Referral code not found. Please check it or leave it empty.');
             }
-            if (referrer.uid === uid) {
-                throw appError('app/invalid-referral', '❌ You cannot refer yourself.');
+            if (referrerUid === uid) {
+                throw appError('app/invalid-referral', 'You cannot refer yourself.');
             }
-            chain = await buildUplineChain(referrer, uid);
-            referredByValue = referrer.data.referralCode || referrer.uid;
+            chain = await buildUplineChain(referrerUid, uid);
+            // Same value as before: the referrer's referralCode, else the uid
+            const refCode = await readSmall(`users/${referrerUid}/referralCode`);
+            referredByValue = (typeof refCode === 'string' && refCode) ? refCode : referrerUid;
         }
 
-        // 3. नया यूज़र
+        // 3. New user record (same fields as before + swapWallet)
+        const now = Date.now();
         const userData = {
             uid: uid,
             username: uid,
@@ -297,11 +442,12 @@ document.getElementById('registerForm').addEventListener('submit', async (e) => 
             rank: 'Member',
             role: 'user',
             banned: false,
-            createdAt: Date.now(),
-            lastActive: Date.now(),
+            createdAt: now,
+            lastActive: now,
             depositWallet: 0,
             referralWallet: 0,
             rndWallet: 0,
+            swapWallet: 0,
             lockedRND: 0,
             releaseWallet: 0,
             totalStake: 0,
@@ -324,15 +470,15 @@ document.getElementById('registerForm').addEventListener('submit', async (e) => 
             transferHistory: []
         };
 
-        // 4. ✅ एक ही atomic update
+        // 4. One atomic multi-path update (all or nothing)
         const updates = {};
         updates[`users/${uid}`] = userData;
         updates[`usernames/${uid}`] = uid;
+        updates[`referralCodes/${uid}`] = uid;
 
-        const joinedAt = Date.now();
-        chain.forEach((node, index) => {
+        chain.forEach((nodeUid, index) => {
             const level = index + 1;
-            const base = `users/${node.uid}`;
+            const base = `users/${nodeUid}`;
 
             updates[`${base}/totalReferrals`] = increment(1);
             updates[`${base}/downline`] = increment(1);
@@ -343,7 +489,7 @@ document.getElementById('registerForm').addEventListener('submit', async (e) => 
                     uid: uid,
                     name: name,
                     email: email,
-                    joinedAt: joinedAt,
+                    joinedAt: now,
                     level: 1
                 };
             }
@@ -352,11 +498,13 @@ document.getElementById('registerForm').addEventListener('submit', async (e) => 
         await update(ref(db), updates);
         console.log(`✅ Registered. Upline levels updated: ${chain.length}`);
 
-        showToast('✅ Account created successfully! Welcome ' + name + '!', 'success');
+        safeStorageRemove(REF_STORAGE_KEY);
+        if (registerBtn) registerBtn.innerHTML = BTN_DONE_HTML;
+        showToast('Account created successfully! Welcome, ' + name + '!', 'success');
 
         setTimeout(() => {
-            window.location.href = 'dashboard.html';
-        }, 1500);
+            window.location.replace(DASHBOARD_URL);
+        }, 1200);
 
     } catch (err) {
         console.error('❌ Registration Error:', err);
@@ -372,23 +520,30 @@ document.getElementById('registerForm').addEventListener('submit', async (e) => 
         }
 
         let msg = 'Registration failed. Please try again.';
+        let focusId = null;
         if (err.code === 'auth/email-already-in-use') {
-            msg = '❌ This email is already registered. Please login instead.';
+            msg = 'This email is already registered. Please sign in instead.';
+            focusId = 'regEmail';
         } else if (err.code === 'auth/weak-password') {
-            msg = '❌ Password must be at least 8 characters.';
+            msg = 'Password is too weak. Please choose a stronger password.';
+            focusId = 'regPassword';
         } else if (err.code === 'auth/invalid-email') {
-            msg = '❌ Please enter a valid email address.';
+            msg = 'Please enter a valid email address.';
+            focusId = 'regEmail';
+        } else if (err.code === 'auth/too-many-requests') {
+            msg = 'Too many attempts. Please wait a few minutes and try again.';
         } else if (err.code === 'auth/network-request-failed') {
-            msg = '❌ Network problem. Please check your internet and try again.';
+            msg = 'Network problem. Please check your internet and try again.';
         } else if (err.code === 'app/invalid-referral') {
             msg = err.message;
+            focusId = 'regRef';
+            setReferralNotice(err.message, 'error');
         } else if (rollbackFailed) {
-            msg = '❌ Account setup could not be completed. Please try logging in, or contact support.';
+            msg = 'Account setup could not be completed. Please try signing in, or contact support.';
         }
 
         showToast(msg, 'error');
-        isSubmitting = false;
-        registerBtn.disabled = false;
-        registerBtn.innerHTML = 'Create Account <i class="bi bi-arrow-right ms-2"></i>';
+        if (focusId) $(focusId)?.focus();
+        resetButton();
     }
 });
