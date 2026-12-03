@@ -1,18 +1,32 @@
-import { initializeApp } from "firebase/app";
+// ============================================================
+// RND STAKING - SHARED FIREBASE SETUP (v2)
+// Same project (rnd2-70080), same config.
+// - Safe to load on any page: reuses the app if it already exists
+//   (no "duplicate app" error).
+// - Exports the extra helpers used by the new code (increment, limits).
+// ============================================================
+import { initializeApp, getApps, getApp } from "firebase/app";
 import { getAuth } from "firebase/auth";
-import { 
-    getDatabase, 
-    ref, 
-    get, 
-    update, 
-    set, 
-    push, 
-    runTransaction, 
+import {
+    getDatabase,
+    ref,
+    get,
+    update,
+    set,
+    push,
+    runTransaction,
     onValue,
     remove,
     query,
     orderByChild,
-    equalTo
+    orderByKey,
+    equalTo,
+    limitToFirst,
+    limitToLast,
+    startAt,
+    endAt,
+    increment,
+    serverTimestamp
 } from "firebase/database";
 
 const firebaseConfig = {
@@ -26,22 +40,30 @@ const firebaseConfig = {
     measurementId: "G-ELVJD5NQKB"
 };
 
-const app = initializeApp(firebaseConfig);
+const app = getApps().some((a) => a.name === "[DEFAULT]") ? getApp() : initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
 
-export { 
-    auth, 
-    db, 
-    ref, 
-    get, 
-    update, 
-    set, 
-    push, 
-    runTransaction, 
+export {
+    app,
+    auth,
+    db,
+    ref,
+    get,
+    update,
+    set,
+    push,
+    runTransaction,
     onValue,
     remove,
     query,
     orderByChild,
-    equalTo
+    orderByKey,
+    equalTo,
+    limitToFirst,
+    limitToLast,
+    startAt,
+    endAt,
+    increment,
+    serverTimestamp
 };
