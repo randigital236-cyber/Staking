@@ -1,33 +1,42 @@
-
 // ============================================================
-// 🔥 DEPOSIT PAGE LOGIC - RND STAKING (v3.1)
+// RND STAKING - DEPOSIT PAGE (v4, 2026 redesign)
 // ============================================================
-// Firebase + Real Blockchain Verification
-// - Atomic duplicate prevention (handled by verifyTransaction.js)
-// - Exact blockchain amount auto-fill
-// - Pending verification display
-// - Double-submit protection
-// - Periodic stale lock cleanup
+// Real BSC blockchain verification is UNCHANGED: it is done by
+// verifyTransaction.js (completeDeposit / checkPendingVerifications /
+// cleanupStaleLocks) with the same deposit address and USDT contract
+// from wallet.js. That file will be reviewed in its own step.
+//
+// What changed vs. v3.1:
+// - New design (same app shell as the dashboard), QR + copy address,
+//   4-step guide, clear verification status.
+// - Firebase cost: the page no longer downloads the whole user record,
+//   and the live listener on the WHOLE transactions node is removed.
+//   Recent deposits = one limited read (latest 60 transactions),
+//   refreshed after a successful deposit. Only depositWallet is live.
+// - Stale-lock cleanup runs only while the page is visible.
+// - Banned users are stopped.
+// - Explorer link (BscScan) for every recent deposit.
+// - Works with verifyTransaction.js v4 (any amount, heartbeat locks,
+//   atomic crediting). Pending checks are limited to this user's locks.
 // ============================================================
 
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getAuth, onAuthStateChanged, signOut } from "firebase/auth";
-import { getDatabase, ref, get, onValue } from "firebase/database";
+import { getDatabase, ref, get, onValue, query, orderByChild, limitToLast } from "firebase/database";
 
-// Real verification from external file
+// Real verification (unchanged file)
 import {
     completeDeposit as realCompleteDeposit,
     cleanupStaleLocks as realCleanupStaleLocks,
     checkPendingVerifications as realCheckPendingVerifications
 } from './verifyTransaction.js';
 
-// Wallet config from external file
+// Wallet config (unchanged file)
 import { WALLET_CONFIG } from './wallet.js';
 
 // ============================================================
-// 🔥 FIREBASE CONFIG
+// FIREBASE CONFIG (unchanged)
 // ============================================================
-
 const firebaseConfig = {
     apiKey: "AIzaSyAz-TLmOhiy-_vHHmIjW8gyIOqTR_PT9o0",
     authDomain: "rnd2-70080.firebaseapp.com",
@@ -39,91 +48,72 @@ const firebaseConfig = {
     measurementId: "G-ELVJD5NQKB"
 };
 
-// Reuse the default Firebase app if firebase.js initialized it already.
-const defaultAppExists = getApps().some(item => item.name === "[DEFAULT]");
-const app = defaultAppExists
-    ? getApp()
-    : initializeApp(firebaseConfig);
-
+// Reuse the default app if firebase.js (imported by verifyTransaction.js) created it
+const app = getApps().some((a) => a.name === "[DEFAULT]") ? getApp() : initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
 
-// ============================================================
-// 🔥 DEPOSIT WALLET ADDRESS
-// ============================================================
-
 const DEPOSIT_WALLET_ADDRESS = WALLET_CONFIG.DEPOSIT_WALLET;
+const RECENT_SCAN = 60;
+const RECENT_SHOW = 10;
+const TIMEZONE = 'Asia/Kolkata';
 
 // ============================================================
-// 🧹 GLOBAL STATE
+// STATE
 // ============================================================
-
 let staleCleanupInterval = null;
-let depositsListenerOff = null;
 let balanceListenerOff = null;
+let started = false;
+let currentUid = null;
 
 // ============================================================
-// 🔒 HTML ESCAPING
+// HELPERS
 // ============================================================
+const $ = (id) => document.getElementById(id);
 
 function escapeHTML(value) {
-    return String(value ?? '').replace(/[&<>"']/g, char => ({
-        '&': '&amp;',
-        '<': '&lt;',
-        '>': '&gt;',
-        '"': '&quot;',
-        "'": '&#39;'
-    })[char]);
+    return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+}
+function num(v) { const n = Number(v); return Number.isFinite(n) ? n : 0; }
+const fmtUsd = (v) => '$' + num(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function formatDateTime(ts) {
+    const n = num(ts);
+    if (!n) return 'N/A';
+    return new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: TIMEZONE }).format(new Date(n));
 }
 
-// ============================================================
-// 🔥 SMART NOTIFICATION SYSTEM
-// ============================================================
-
 function showToast(message, type = 'success', duration = null) {
-    const container = document.getElementById('toastContainer');
+    const container = $('toastContainer');
     if (!container) return;
-
-    const toast = document.createElement('div');
-    toast.className = `toast-custom ${type}`;
-
     const icons = {
-        success: 'bi-check-circle-fill',
-        error: 'bi-x-octagon-fill',
-        warning: 'bi-exclamation-triangle-fill',
-        info: 'bi-info-circle-fill'
+        success: 'bi-check-circle-fill text-success',
+        error: 'bi-x-octagon-fill text-danger',
+        warning: 'bi-exclamation-triangle-fill text-warning',
+        info: 'bi-info-circle-fill text-info'
     };
-
-    const colors = {
-        success: '#2ecc71',
-        error: '#f87171',
-        warning: '#fbbf24',
-        info: '#60a5fa'
-    };
-
-    const showDuration = duration || (
-        type === 'error' ? 8000 :
-        type === 'warning' ? 7000 : 5000
-    );
-
-    toast.innerHTML = `
-        <i class="bi ${icons[type] || icons.info}" style="color:${colors[type] || colors.info};"></i>
-        <span class="toast-msg">${escapeHTML(message)}</span>
-    `;
-
+    const kind = icons[type] ? type : 'info';
+    const toast = document.createElement('div');
+    toast.className = `toast-custom ${kind}`;
+    toast.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+    const icon = document.createElement('i');
+    icon.className = 'bi ' + icons[kind];
+    const msg = document.createElement('span');
+    msg.className = 'toast-msg';
+    msg.textContent = String(message);
+    toast.append(icon, msg);
+    while (container.children.length >= 3) container.firstElementChild.remove();
     container.appendChild(toast);
-
+    const showDuration = duration || (kind === 'error' ? 8000 : kind === 'warning' ? 7000 : 5000);
     setTimeout(() => {
         toast.style.opacity = '0';
-        toast.style.transform = 'translateX(100%)';
+        toast.style.transform = 'translateX(30px)';
         setTimeout(() => toast.remove(), 300);
     }, showDuration);
 }
 
 // ============================================================
-// 🔥 ANALYZE ERROR
+// ERROR ANALYSIS (unchanged messages)
 // ============================================================
-
 function analyzeError(errorMsg, userAmount, blockchainAmountDirect) {
     const safeErrorMsg = escapeHTML(errorMsg || '');
     const msg = String(errorMsg || '').toLowerCase();
@@ -218,7 +208,7 @@ function analyzeError(errorMsg, userAmount, blockchainAmountDirect) {
                     <br><small>Blockchain pe actual: <strong>${escapeHTML(displayAmount)} USDT</strong></small>
                     <br><small>💡 Neeche button click karke sahi amount auto-fill karein, phir Verify dabayein.</small>
                     <br>
-                    <button type="button" class="btn-refresh mt-2" id="autoFillBtn" data-amount="${escapeHTML(displayAmount)}" style="max-width:340px;padding:8px 16px;font-size:0.8rem;">
+                    <button type="button" class="btn-refresh mt-2" id="autoFillBtn" data-amount="${escapeHTML(displayAmount)}" style="padding:8px 16px;font-size:0.8rem;">
                         <i class="bi bi-magic"></i>
                         Auto-fill ${escapeHTML(displayAmount)} USDT
                     </button>
@@ -411,7 +401,7 @@ function analyzeError(errorMsg, userAmount, blockchainAmountDirect) {
     return {
         type: 'error',
         title: '❌ Verification Failed',
-        message: safeErrorMsg || 'Kuch problem aa gayi. Please try again.',
+        message: String(errorMsg || '') || 'Kuch problem aa gayi. Please try again.',
         statusHTML: `
             <i class="bi bi-x-octagon-fill me-2"></i>
             ❌ <strong>Verification Failed</strong>
@@ -420,843 +410,452 @@ function analyzeError(errorMsg, userAmount, blockchainAmountDirect) {
     };
 }
 
-// ============================================================
-// 🔥 CLIPBOARD
-// ============================================================
 
+// ============================================================
+// CLIPBOARD
+// ============================================================
 function copyToClipboard(text) {
     if (navigator.clipboard && window.isSecureContext) {
         navigator.clipboard.writeText(text)
-            .then(() => showToast('✅ Address copied to clipboard!', 'success'))
+            .then(() => showToast('Address copied to clipboard!', 'success'))
             .catch(() => fallbackCopy(text));
     } else {
         fallbackCopy(text);
     }
 }
-
 function fallbackCopy(text) {
-    const input = document.createElement('input');
+    const input = document.createElement('textarea');
     input.value = text;
+    input.setAttribute('readonly', '');
     input.style.position = 'fixed';
     input.style.opacity = '0';
-
     document.body.appendChild(input);
     input.select();
-
-    try {
-        document.execCommand('copy');
-        showToast('✅ Address copied to clipboard!', 'success');
-    } catch (err) {
-        showToast('❌ Failed to copy. Please copy manually.', 'error');
-    }
-
-    document.body.removeChild(input);
+    try { document.execCommand('copy'); showToast('Address copied to clipboard!', 'success'); }
+    catch (_) { showToast('Failed to copy. Please copy manually.', 'error'); }
+    input.remove();
 }
 
 // ============================================================
-// 🔥 SIDEBAR
+// APP SHELL
 // ============================================================
-
-const sidebarPanel = document.getElementById('sidebarPanel');
-const sidebarOverlay = document.getElementById('sidebarOverlay');
-const sidebarToggle = document.getElementById('sidebarToggle');
-const sidebarClose = document.getElementById('sidebarClose');
-
+const sidebarPanel = $('sidebarPanel');
+const sidebarOverlay = $('sidebarOverlay');
+const sidebarToggle = $('sidebarToggle');
 function openSidebar() {
-    if (!sidebarPanel || !sidebarOverlay) return;
-
-    sidebarPanel.classList.add('open');
-    sidebarOverlay.classList.add('active');
+    sidebarPanel?.classList.add('open');
+    sidebarOverlay?.classList.add('active');
+    sidebarToggle?.setAttribute('aria-expanded', 'true');
     document.body.style.overflow = 'hidden';
 }
-
 function closeSidebar() {
-    if (!sidebarPanel || !sidebarOverlay) return;
-
-    sidebarPanel.classList.remove('open');
-    sidebarOverlay.classList.remove('active');
+    sidebarPanel?.classList.remove('open');
+    sidebarOverlay?.classList.remove('active');
+    sidebarToggle?.setAttribute('aria-expanded', 'false');
     document.body.style.overflow = '';
 }
-
-if (sidebarToggle) sidebarToggle.addEventListener('click', openSidebar);
-if (sidebarClose) sidebarClose.addEventListener('click', closeSidebar);
-if (sidebarOverlay) sidebarOverlay.addEventListener('click', closeSidebar);
-
-document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeSidebar();
+sidebarToggle?.addEventListener('click', openSidebar);
+$('bottomMenuBtn')?.addEventListener('click', openSidebar);
+$('sidebarClose')?.addEventListener('click', closeSidebar);
+sidebarOverlay?.addEventListener('click', closeSidebar);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSidebar(); });
+window.addEventListener('resize', () => { if (window.innerWidth > 991) closeSidebar(); });
+$('logoutBtnSidebar')?.addEventListener('click', async (e) => {
+    e.preventDefault();
+    cleanup();
+    try { await signOut(auth); } catch (_) { /* ignore */ }
+    window.location.replace('login.html');
+});
+onValue(ref(db, '.info/connected'), (snap) => {
+    const el = $('liveIndicator');
+    if (!el) return;
+    const online = snap.val() === true;
+    el.classList.toggle('offline', !online);
+    const t = el.querySelector('.live-text');
+    if (t) t.textContent = online ? 'Live' : 'Offline';
 });
 
-const logoutBtn = document.getElementById('logoutBtnSidebar');
-
-if (logoutBtn) {
-    logoutBtn.addEventListener('click', async (e) => {
-        e.preventDefault();
-
-        try {
-            await signOut(auth);
-        } catch (err) {
-            console.error('Logout error:', err);
-        }
-
-        window.location.href = 'login.html';
-    });
-}
-
 // ============================================================
-// 🔥 UI HELPERS
+// UI HELPERS
 // ============================================================
-
 function updateVerificationStatus(type, message) {
-    const statusDiv = document.getElementById('verificationStatus');
+    const statusDiv = $('verificationStatus');
     if (!statusDiv) return;
-
     statusDiv.className = `verification-status show ${type}`;
     statusDiv.innerHTML = message;
 }
 
 function updateBalance(newBalance) {
-    const balanceDisplay = document.getElementById('depositBalance');
-
-    if (balanceDisplay) {
-        balanceDisplay.textContent =
-            '$' + (Number(newBalance) || 0).toFixed(2);
-    }
+    const text = fmtUsd(newBalance);
+    const el = $('depositBalance');
+    if (el) el.innerHTML = `${escapeHTML(text)}<small>USDT</small>`;
+    const chip = $('rateChipValue');
+    if (chip) chip.textContent = text;
 }
 
 // ============================================================
-// 🔥 RENDER DEPOSIT UI
+// RENDER
 // ============================================================
-
 function renderDepositUI(depositWallet) {
-    const container = document.getElementById('depositContent');
+    const container = $('depositContent');
     if (!container) return;
 
     const depositAddress = DEPOSIT_WALLET_ADDRESS;
     const usdtContract = WALLET_CONFIG.USDT_CONTRACT || '';
     const minConfirmations = WALLET_CONFIG.MIN_CONFIRMATIONS || 3;
-
-    const qrUrl =
-        `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(depositAddress)}&color=2ecc71&bgcolor=080e1a`;
+    const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=0&data=${encodeURIComponent(depositAddress)}`;
 
     container.innerHTML = `
-        <div class="page-header">
+      <section class="dp-top">
+        <div class="dp-balance">
+          <div>
+            <div class="lbl"><i class="bi bi-wallet2"></i>Deposit Wallet Balance</div>
+            <div class="val" id="depositBalance">${escapeHTML(fmtUsd(depositWallet))}<small>USDT</small></div>
+          </div>
+          <div class="chips">
+            <span class="dp-chip"><i class="bi bi-shield-check"></i>Blockchain verified</span>
+            <span class="dp-chip"><i class="bi bi-diagram-3"></i>BNB Smart Chain (BEP20)</span>
+            <span class="dp-chip"><i class="bi bi-check2-all"></i>${minConfirmations} confirmations</span>
+          </div>
+        </div>
+
+        <div class="dp-address">
+          <div class="qr-wrapper"><img src="${qrUrl}" alt="Deposit address QR code" id="qrCodeImg" width="130" height="130" loading="lazy"></div>
+          <div>
+            <h3><i class="bi bi-qr-code"></i>Send USDT (BEP20)</h3>
+            <span class="net-badge"><i class="bi bi-exclamation-triangle"></i>Only USDT on BNB Smart Chain</span>
+            <div class="wallet-address-box">
+              <span class="address" id="depositAddress">${escapeHTML(depositAddress)}</span>
+              <button class="copy-btn" id="copyAddressBtn" type="button"><i class="bi bi-copy"></i> Copy</button>
+            </div>
+            <div class="address-note">
+              Sending any other token or network may lose your funds.<br>
+              USDT contract: <span class="contract">${escapeHTML(usdtContract)}</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-head"><h2><i class="bi bi-signpost-split"></i>How to deposit</h2></div>
+        <div class="dp-steps">
+          <div class="dp-step"><b><span>1</span>Copy address</b>Copy the deposit address above or scan the QR code.</div>
+          <div class="dp-step"><b><span>2</span>Send USDT</b>From your wallet, send USDT on <b style="display:inline;color:inherit">BEP20</b> only.</div>
+          <div class="dp-step"><b><span>3</span>Copy TXID</b>Copy the transaction hash (starts with 0x).</div>
+          <div class="dp-step"><b><span>4</span>Verify below</b>Enter the exact amount and TXID, then press Verify.</div>
+        </div>
+      </section>
+
+      <section class="section card-glass">
+        <div class="section-head"><h2><i class="bi bi-shield-check"></i>Verify Deposit (Blockchain)</h2></div>
+        <div class="info-alert">
+          <i class="bi bi-info-circle"></i>
+          <div>Your transaction is checked directly on the BSC blockchain. Minimum confirmations required: <strong>${minConfirmations}</strong>. Each TXID can be used only once.</div>
+        </div>
+
+        <form id="depositForm" novalidate>
+          <div class="verify-grid">
             <div>
-                <h4>
-                    <span class="header-icon"><i class="bi bi-arrow-down-circle"></i></span>
-                    Deposit USDT
-                </h4>
-                <p>Send USDT (BEP20) to your deposit address & verify on blockchain</p>
+              <label class="form-label" for="depositAmount">Amount You Sent (USDT) <span class="required">*</span></label>
+              <input type="number" id="depositAmount" class="form-control-custom" placeholder="e.g. 5.012" min="0.000001" step="any" inputmode="decimal" autocomplete="off" required>
+              <span class="form-hint">Exact amount you sent (decimals OK)</span>
             </div>
-        </div>
-
-        <div class="row g-4">
-            <div class="col-12 col-lg-6">
-                <div class="card-glass">
-                    <div class="card-title">
-                        <i class="bi bi-wallet2"></i>
-                        Deposit Wallet Balance
-                    </div>
-                    <div class="deposit-balance" id="depositBalance">$${(Number(depositWallet) || 0).toFixed(2)}</div>
-                    <div class="deposit-balance-label">USDT Balance</div>
-                    <div class="balance-badge">
-                        <i class="bi bi-shield-check"></i>
-                        Blockchain Verified
-                    </div>
-                </div>
+            <div>
+              <label class="form-label" for="txHash">Transaction Hash (TXID) <span class="required">*</span></label>
+              <input type="text" id="txHash" class="form-control-custom" placeholder="0x..." autocomplete="off" autocapitalize="off" spellcheck="false" required>
+              <span class="form-hint">66 characters, starts with 0x</span>
             </div>
-
-            <div class="col-12 col-lg-6">
-                <div class="card-glass">
-                    <div class="card-title">
-                        <i class="bi bi-qr-code"></i>
-                        Send USDT (BEP20)
-                    </div>
-
-                    <div class="qr-wrapper">
-                        <img src="${qrUrl}" alt="Deposit QR Code" id="qrCodeImg">
-                    </div>
-
-                    <div class="wallet-address-box">
-                        <span class="address" id="depositAddress">${depositAddress}</span>
-                        <button class="copy-btn" id="copyAddressBtn" type="button">
-                            <i class="bi bi-copy"></i> Copy
-                        </button>
-                    </div>
-
-                    <div class="address-note">
-                        <i class="bi bi-info-circle"></i>
-                        Only send <strong>USDT (BEP20)</strong> to this address.
-                        <br>
-                        Contract: <span class="contract">${usdtContract}</span>
-                    </div>
-                </div>
+            <div>
+              <button type="submit" class="btn-primary-custom" id="verifyBtn"><i class="bi bi-check-circle"></i><span>Verify</span></button>
+              <span class="form-hint">&nbsp;</span>
             </div>
+          </div>
+        </form>
 
-            <div class="col-12">
-                <div class="card-glass">
-                    <div class="card-title">
-                        <i class="bi bi-shield-check"></i>
-                        🔒 Verify Deposit (Blockchain)
-                    </div>
+        <div id="verificationStatus" class="verification-status" aria-live="polite"></div>
+        <div id="pendingVerifications" class="mt-3"></div>
+      </section>
 
-                    <div class="info-alert">
-                        <i class="bi bi-info-circle"></i>
-                        <strong>Real Blockchain Verification:</strong> Transaction is verified directly on BSC blockchain.
-                        <br>
-                        Minimum confirmations required: <strong>${minConfirmations}</strong>
-                        <br>
-                        ❌ <strong>Cannot fake or bypass verification!</strong>
-                    </div>
-
-                    <form id="depositForm">
-                        <div class="row g-3">
-                            <div class="col-12 col-md-4">
-                                <label class="form-label" for="depositAmount">
-                                    Amount You Sent (USDT) <span class="required">*</span>
-                                </label>
-                                <input type="number" id="depositAmount" class="form-control form-control-custom"
-                                       placeholder="e.g. 5.012" min="0.01" step="any" required>
-                                <span class="form-hint">Exact amount you sent (decimals OK)</span>
-                            </div>
-
-                            <div class="col-12 col-md-5">
-                                <label class="form-label" for="txHash">
-                                    Transaction Hash (TXID) <span class="required">*</span>
-                                </label>
-                                <input type="text" id="txHash" class="form-control form-control-custom"
-                                       placeholder="0x..." required>
-                                <span class="form-hint">Real BSC transaction hash from your wallet</span>
-                            </div>
-
-                            <div class="col-12 col-md-3 d-flex align-items-start">
-                                <button type="submit" class="btn-primary-custom" id="verifyBtn" style="margin-top: 26px;">
-                                    <i class="bi bi-check-circle"></i>
-                                    <span>Verify</span>
-                                </button>
-                            </div>
-                        </div>
-                    </form>
-
-                    <div id="verificationStatus" class="verification-status"></div>
-                    <div id="pendingVerifications" class="mt-3"></div>
-                </div>
-            </div>
-
-            <div class="col-12">
-                <div class="card-glass">
-                    <div class="card-title">
-                        <i class="bi bi-clock-history"></i>
-                        Recent Deposits
-                    </div>
-
-                    <div id="recentDeposits">
-                        <div class="empty-state">
-                            <i class="bi bi-inbox"></i>
-                            <p>Loading deposits...</p>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
+      <section class="section card-glass">
+        <div class="section-head"><h2><i class="bi bi-clock-history"></i>Recent Deposits</h2><a href="transactions.html">All transactions</a></div>
+        <div id="recentDeposits"><div class="empty-state"><i class="bi bi-hourglass"></i>Loading deposits...</div></div>
+      </section>
     `;
 
-    const copyBtn = document.getElementById('copyAddressBtn');
-
-    if (copyBtn) {
-        copyBtn.addEventListener('click', function () {
-            copyToClipboard(depositAddress);
-
-            this.classList.add('copied');
-            this.innerHTML = '<i class="bi bi-check"></i> Copied!';
-
-            setTimeout(() => {
-                this.classList.remove('copied');
-                this.innerHTML = '<i class="bi bi-copy"></i> Copy';
-            }, 2000);
-        });
-    }
+    $('copyAddressBtn')?.addEventListener('click', function () {
+        copyToClipboard(depositAddress);
+        this.classList.add('copied');
+        this.innerHTML = '<i class="bi bi-check"></i> Copied!';
+        setTimeout(() => {
+            this.classList.remove('copied');
+            this.innerHTML = '<i class="bi bi-copy"></i> Copy';
+        }, 2000);
+    });
+    // Hide the QR box if the QR service is unreachable (address + copy still work)
+    $('qrCodeImg')?.addEventListener('error', function () { this.closest('.qr-wrapper')?.setAttribute('hidden', ''); });
+    updateBalance(depositWallet);
 }
 
 // ============================================================
-// 🔥 RESUME PENDING VERIFICATIONS
+// PENDING VERIFICATIONS (same flow as before)
 // ============================================================
-
 async function resumePendingVerifications(userId) {
     try {
         const pendingTxs = await realCheckPendingVerifications(userId);
-        const container = document.getElementById('pendingVerifications');
-
-        if (!container || !pendingTxs || pendingTxs.length === 0) {
+        const container = $('pendingVerifications');
+        if (!pendingTxs || pendingTxs.length === 0) {
             if (container) container.innerHTML = '';
             return;
         }
-
         const minConfirmations = WALLET_CONFIG.MIN_CONFIRMATIONS || 3;
-        const pollingInterval =
-            (WALLET_CONFIG.POLLING_INTERVAL || 15000) / 1000;
+        const pollingInterval = (WALLET_CONFIG.POLLING_INTERVAL || 15000) / 1000;
 
-        let html = `
-            <div class="verification-status show polling">
-                <i class="bi bi-arrow-repeat me-2"></i>
-                <strong>⏳ Resuming ${pendingTxs.length} pending verification(s)...</strong>
-                <div class="mt-2">
-        `;
-
-        for (const pending of pendingTxs) {
-            html += `
-                <div class="d-flex align-items-center gap-2 mb-1">
-                    <span class="polling-indicator"></span>
-                    <span style="font-family:monospace;font-size:0.8rem;">${escapeHTML((pending.txHash || '').substring(0, 20))}...</span>
-                    <span class="badge-mini badge-confirm">Pending</span>
-                </div>
-            `;
+        if (container) {
+            container.innerHTML = `
+              <div class="pending-box">
+                <i class="bi bi-arrow-repeat me-2"></i><strong>Resuming ${pendingTxs.length} pending verification(s)...</strong>
+                ${pendingTxs.map((p) => `<div class="pending-row"><span class="polling-indicator"></span>${escapeHTML((p.txHash || '').substring(0, 20))}...<span class="badge-mini">Pending</span></div>`).join('')}
+              </div>`;
         }
 
-        html += `</div></div>`;
-        container.innerHTML = html;
-
-        // Parallel processing with individual error handling.
-        await Promise.allSettled(
-            pendingTxs.map(pending =>
-                realCompleteDeposit(
-                    userId,
-                    pending.txHash,
-                    (pending.lockData && pending.lockData.amount) || 0,
-
-                    (confirmations, currentBlock, blockNumber) => {
-                        updateVerificationStatus(
-                            'polling',
-                            `<span class="polling-indicator"></span>
-                             ⏳ Waiting for confirmations... (${confirmations}/${minConfirmations})<br>
-                             <small>Block: ${blockNumber || 'pending'} | Auto-checking every ${pollingInterval} seconds...</small>`
-                        );
-                    },
-
-                    (newBalance, creditedAmount, blockNumber) => {
-                        const finalAmount =
-                            (creditedAmount !== undefined && creditedAmount !== null)
-                                ? Number(creditedAmount)
-                                : Number(pending.lockData && pending.lockData.amount) || 0;
-
-                        const finalBlock = blockNumber || 'confirmed';
-
-                        updateVerificationStatus(
-                            'success',
-                            `<i class="bi bi-check-circle-fill me-2"></i>
-                             ✅ <strong>Pending Deposit Successfully Credited!</strong>
-                             <br><small>Credited Amount: <strong>$${finalAmount.toFixed(6)} USDT</strong></small>
-                             <br><small>New Balance: <strong>$${Number(newBalance).toFixed(2)} USDT</strong></small>
-                             <br><small>🔒 Verified on BSC Block: <strong>${finalBlock}</strong></small>`
-                        );
-
-                        showToast(
-                            `✅ Pending deposit of $${finalAmount.toFixed(4)} USDT completed!`,
-                            'success',
-                            6000
-                        );
-
-                        updateBalance(newBalance);
-                    },
-
-                    (error) => {
-                        const errMsg =
-                            (typeof error === 'object' && error !== null)
-                                ? (error.error || error.message || String(error))
-                                : String(error);
-
-                        const chainAmt =
-                            (typeof error === 'object' && error !== null)
-                                ? error.blockchainAmount
-                                : undefined;
-
-                        const analysis = analyzeError(
-                            errMsg,
-                            (pending.lockData && pending.lockData.amount) || 0,
-                            chainAmt
-                        );
-
-                        updateVerificationStatus(
-                            analysis.type === 'warning' ? 'error' : analysis.type,
-                            analysis.statusHTML
-                        );
-
-                        showToast(
-                            analysis.message,
-                            analysis.type === 'warning' ? 'warning' : 'error',
-                            8000
-                        );
-                    }
-                ).catch(err => {
-                    console.error(`Resume pending error for ${pending.txHash}:`, err);
-                    return {
-                        success: false,
-                        error: err.message
-                    };
-                })
-            )
-        );
-
+        await Promise.allSettled(pendingTxs.map((pending) =>
+            realCompleteDeposit(
+                userId,
+                pending.txHash,
+                (pending.lockData && pending.lockData.amount) || 0,
+                (confirmations, currentBlock, blockNumber) => {
+                    updateVerificationStatus('polling',
+                        `<span class="polling-indicator"></span>Waiting for confirmations... (${num(confirmations)}/${minConfirmations})<br>
+                         <small>Block: ${escapeHTML(blockNumber || 'pending')} | Auto-checking every ${pollingInterval} seconds...</small>`);
+                },
+                (newBalance, creditedAmount, blockNumber) => {
+                    const finalAmount = (creditedAmount !== undefined && creditedAmount !== null)
+                        ? Number(creditedAmount) : num(pending.lockData && pending.lockData.amount);
+                    updateVerificationStatus('success',
+                        `<i class="bi bi-check-circle-fill me-2"></i><strong>Pending Deposit Successfully Credited!</strong>
+                         <br><small>Credited Amount: <strong>$${finalAmount.toFixed(6)} USDT</strong></small>
+                         <br><small>New Balance: <strong>$${num(newBalance).toFixed(2)} USDT</strong></small>
+                         <br><small>Verified on BSC Block: <strong>${escapeHTML(blockNumber || 'confirmed')}</strong></small>`);
+                    showToast(`Pending deposit of $${finalAmount.toFixed(4)} USDT completed!`, 'success', 6000);
+                    updateBalance(newBalance);
+                    loadRecentDeposits(userId);
+                    if (container) container.innerHTML = '';
+                },
+                (error) => {
+                    const errMsg = (typeof error === 'object' && error !== null) ? (error.error || error.message || String(error)) : String(error);
+                    const chainAmt = (typeof error === 'object' && error !== null) ? error.blockchainAmount : undefined;
+                    const analysis = analyzeError(errMsg, (pending.lockData && pending.lockData.amount) || 0, chainAmt);
+                    updateVerificationStatus(analysis.type === 'warning' ? 'error' : analysis.type, analysis.statusHTML);
+                    showToast(analysis.message, analysis.type === 'warning' ? 'warning' : 'error', 8000);
+                }
+            ).catch((err) => {
+                console.error(`Resume pending error for ${pending.txHash}:`, err);
+                return { success: false, error: err.message };
+            })
+        ));
     } catch (err) {
         console.error('Error in resumePendingVerifications:', err);
     }
 }
 
 // ============================================================
-// 🔥 LOAD RECENT DEPOSITS (REAL-TIME)
+// RECENT DEPOSITS (one limited read, no listener)
 // ============================================================
+async function loadRecentDeposits(userId) {
+    const container = $('recentDeposits');
+    if (!container) return;
+    try {
+        const snap = await get(query(ref(db, `users/${userId}/transactions`), orderByChild('timestamp'), limitToLast(RECENT_SCAN)));
+        const deposits = [];
+        snap.forEach((c) => {
+            const tx = c.val();
+            if (tx && tx.type === 'deposit' && tx.status === 'success') deposits.push(tx);
+        });
+        deposits.sort((a, b) => num(b.timestamp) - num(a.timestamp));
 
-function loadRecentDeposits(userId) {
-    // Cleanup previous listener.
-    if (depositsListenerOff) {
-        try {
-            depositsListenerOff();
-        } catch (_) {}
-
-        depositsListenerOff = null;
-    }
-
-    const depositsRef = ref(db, `users/${userId}/transactions`);
-
-    depositsListenerOff = onValue(
-        depositsRef,
-        (snapshot) => {
-            const container = document.getElementById('recentDeposits');
-            if (!container) return;
-
-            if (!snapshot.exists()) {
-                container.innerHTML = `
-                    <div class="empty-state">
-                        <i class="bi bi-inbox"></i>
-                        <p>No deposits yet. Send USDT to your deposit address.</p>
-                    </div>
-                `;
-                return;
-            }
-
-            const transactions = snapshot.val();
-
-            const deposits = Object.values(transactions)
-                .filter(tx => tx && tx.type === 'deposit' && tx.status === 'success')
-                .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
-                .slice(0, 10);
-
-            if (deposits.length === 0) {
-                container.innerHTML = `
-                    <div class="empty-state">
-                        <i class="bi bi-inbox"></i>
-                        <p>No deposits yet. Send USDT to your deposit address.</p>
-                    </div>
-                `;
-                return;
-            }
-
-            container.innerHTML = deposits.map(tx => {
-                const amount = Number(tx.amount || 0).toFixed(4);
-
-                const dateStr = tx.timestamp
-                    ? new Date(tx.timestamp).toLocaleString('en-IN')
-                    : 'N/A';
-
-                const shortHash = tx.txHash
-                    ? escapeHTML(String(tx.txHash).substring(0, 16) + '...')
-                    : '';
-
-                return `
-                    <div class="deposit-item">
-                        <div>
-                            <div class="amount">$${amount} USDT</div>
-                            <div class="date">${dateStr}</div>
-                        </div>
-
-                        <div style="text-align:right;">
-                            <span class="status-active">
-                                <i class="bi bi-check-circle-fill"></i>
-                                Verified (Blockchain)
-                            </span>
-
-                            <div class="badges">
-                                ${tx.blockNumber ? `<span class="badge-mini badge-block">Block: ${Number(tx.blockNumber)}</span>` : ''}
-                                ${tx.confirmations ? `<span class="badge-mini badge-confirm">${Number(tx.confirmations)} Confirmations</span>` : ''}
-                                ${shortHash ? `<span class="badge-mini badge-hash">${shortHash}</span>` : ''}
-                            </div>
-                        </div>
-                    </div>
-                `;
-            }).join('');
-        },
-        (error) => {
-            console.error('Error loading deposits:', error);
-
-            const container = document.getElementById('recentDeposits');
-
-            if (container) {
-                container.innerHTML = `
-                    <div class="empty-state">
-                        <i class="bi bi-exclamation-triangle" style="color:var(--red);opacity:0.6;"></i>
-                        <p style="color:var(--red);">Error loading deposits. Please refresh.</p>
-                    </div>
-                `;
-            }
+        if (!deposits.length) {
+            container.innerHTML = '<div class="empty-state"><i class="bi bi-inbox"></i>No recent deposits. Send USDT to your deposit address.</div>';
+            return;
         }
-    );
+        container.innerHTML = deposits.slice(0, RECENT_SHOW).map((tx) => {
+            const hash = String(tx.txHash || '');
+            const validHash = /^0x[a-fA-F0-9]{64}$/.test(hash);
+            const shortHash = hash ? escapeHTML(hash.substring(0, 10) + '…' + hash.slice(-6)) : '';
+            return `
+              <div class="deposit-item">
+                <div>
+                  <div class="amount">+${escapeHTML(num(tx.amount).toFixed(4))} USDT</div>
+                  <div class="date">${escapeHTML(formatDateTime(tx.timestamp))}</div>
+                </div>
+                <div style="text-align:right">
+                  <span class="status-active"><i class="bi bi-check-circle-fill"></i>Verified</span>
+                  <div class="badges">
+                    ${tx.blockNumber ? `<span class="badge-mini">Block ${num(tx.blockNumber)}</span>` : ''}
+                    ${tx.confirmations ? `<span class="badge-mini">${num(tx.confirmations)} conf.</span>` : ''}
+                    ${shortHash ? `<span class="badge-mini badge-hash">${validHash ? `<a href="https://bscscan.com/tx/${escapeHTML(hash)}" target="_blank" rel="noopener">${shortHash}</a>` : shortHash}</span>` : ''}
+                  </div>
+                </div>
+              </div>`;
+        }).join('');
+    } catch (error) {
+        console.error('Error loading deposits:', error);
+        container.innerHTML = '<div class="empty-state"><i class="bi bi-exclamation-triangle" style="color:var(--rnd-red)"></i>Could not load deposits. Please refresh.</div>';
+    }
 }
 
 // ============================================================
-// 🔥 BALANCE REAL-TIME LISTENER
+// BALANCE LISTENER (tiny node)
 // ============================================================
-
 function listenToBalance(userId) {
-    if (balanceListenerOff) {
-        try {
-            balanceListenerOff();
-        } catch (_) {}
-
-        balanceListenerOff = null;
-    }
-
-    const balanceRef = ref(db, `users/${userId}/depositWallet`);
-
-    balanceListenerOff = onValue(balanceRef, (snapshot) => {
-        if (snapshot.exists()) {
-            updateBalance(snapshot.val());
-        }
+    if (balanceListenerOff) { try { balanceListenerOff(); } catch (_) { /* ignore */ } balanceListenerOff = null; }
+    balanceListenerOff = onValue(ref(db, `users/${userId}/depositWallet`), (snapshot) => {
+        updateBalance(snapshot.exists() ? snapshot.val() : 0);
     });
 }
 
 // ============================================================
-// 🔥 AUTO-FILL BUTTON HANDLER
+// AUTO-FILL (exact blockchain amount)
 // ============================================================
-
-document.addEventListener('click', function (e) {
+document.addEventListener('click', (e) => {
     const btn = e.target.closest('#autoFillBtn');
     if (!btn) return;
-
-    // Primary: exact blockchain amount from data-amount.
     let amount = btn.dataset.amount;
-
-    // Fallback: parse amount from button text.
     if (!amount) {
         const match = btn.textContent.match(/([\d.]+)/);
         if (match) amount = match[1];
     }
-
-    if (
-        !amount ||
-        !Number.isFinite(Number(amount)) ||
-        Number(amount) <= 0
-    ) {
-        showToast(
-            '❌ Could not auto-fill. Please enter amount manually.',
-            'error'
-        );
+    if (!amount || !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
+        showToast('Could not auto-fill. Please enter the amount manually.', 'error');
         return;
     }
-
-    const amountInput = document.getElementById('depositAmount');
-
+    const amountInput = $('depositAmount');
     if (amountInput) {
         amountInput.value = amount;
-
-        amountInput.dispatchEvent(
-            new Event('input', { bubbles: true })
-        );
-
-        amountInput.dispatchEvent(
-            new Event('change', { bubbles: true })
-        );
-
-        showToast(
-            `✅ Auto-filled ${amount} USDT. Ab "Verify" button dabayein.`,
-            'success',
-            5000
-        );
-
+        amountInput.dispatchEvent(new Event('input', { bubbles: true }));
+        showToast(`Auto-filled ${amount} USDT. Now press "Verify".`, 'success', 5000);
         btn.remove();
     }
 });
 
 // ============================================================
-// 🔥 HANDLE DEPOSIT FORM SUBMIT
+// DEPOSIT FORM SUBMIT (same verification flow)
 // ============================================================
-
 function attachFormHandler(user) {
-    const form = document.getElementById('depositForm');
-    if (!form) return;
-
-    // Attach only once.
-    if (form.dataset.handlerAttached === 'true') return;
+    const form = $('depositForm');
+    if (!form || form.dataset.handlerAttached === 'true') return;
     form.dataset.handlerAttached = 'true';
 
-    form.addEventListener('submit', async function (e) {
+    // TXID: trim spaces while typing / pasting
+    $('txHash')?.addEventListener('input', function () {
+        const clean = this.value.replace(/\s+/g, '');
+        if (clean !== this.value) this.value = clean;
+    });
+
+    form.addEventListener('submit', async (e) => {
         e.preventDefault();
+        const amountInput = $('depositAmount');
+        const txHashInput = $('txHash');
+        const verifyBtn = $('verifyBtn');
 
-        const amountInput = document.getElementById('depositAmount');
-        const txHashInput = document.getElementById('txHash');
-        const verifyBtn = document.getElementById('verifyBtn');
-
-        // Instant double-submit protection.
         if (verifyBtn.disabled) {
-            showToast(
-                '⏳ Please wait, verification already chal rahi hai...',
-                'info'
-            );
+            showToast('Please wait, verification is already running...', 'info');
             return;
         }
-
         verifyBtn.disabled = true;
 
         const amount = Number(amountInput.value);
         const txHash = txHashInput.value.trim().toLowerCase();
-
         const minConfirmations = WALLET_CONFIG.MIN_CONFIRMATIONS || 3;
-
-        const pollingInterval =
-            (WALLET_CONFIG.POLLING_INTERVAL || 15000) / 1000;
-
-        // ====================================================
-        // FRONTEND VALIDATION
-        // ====================================================
+        const pollingInterval = (WALLET_CONFIG.POLLING_INTERVAL || 15000) / 1000;
 
         if (!Number.isFinite(amount) || amount <= 0) {
-            showToast(
-                '❌ Sahi amount enter karein (0 se zyada).',
-                'error'
-            );
-
+            showToast('Please enter a valid amount (more than 0).', 'error');
+            amountInput.focus();
             verifyBtn.disabled = false;
             return;
         }
-
-        // Full BSC transaction hash: 0x + 64 hexadecimal characters.
         if (!/^0x[a-f0-9]{64}$/.test(txHash)) {
-            showToast(
-                '❌ Complete 66-character BSC transaction hash enter karein.',
-                'error'
-            );
-
+            showToast('Please enter the complete 66-character BSC transaction hash.', 'error');
+            txHashInput.focus();
             verifyBtn.disabled = false;
             return;
         }
 
-        // ====================================================
-        // START VERIFICATION
-        // ====================================================
-
-        updateVerificationStatus(
-            'pending',
-            `<i class="bi bi-hourglass-split me-2"></i>
-             🔒 <strong>Verifying on BSC blockchain...</strong>
+        updateVerificationStatus('pending',
+            `<i class="bi bi-hourglass-split me-2"></i><strong>Verifying on BSC blockchain...</strong>
              <span class="spinner-border spinner-border-sm ms-2" role="status"></span>
-             <br><small>Please wait, yeh thoda time le sakta hai...</small>`
-        );
+             <br><small>Please wait, this can take a little time...</small>`);
 
         const originalBtnHTML = verifyBtn.innerHTML;
-
-        verifyBtn.innerHTML =
-            '<span class="spinner-border spinner-border-sm me-2" role="status"></span>Verifying...';
-
+        verifyBtn.innerHTML = '<span class="spinner-border spinner-border-sm" role="status"></span> Verifying...';
         let successFired = false;
 
         try {
             const result = await realCompleteDeposit(
-                user.uid,
-                txHash,
-                amount,
-
-                // ============================================
+                user.uid, txHash, amount,
                 // ON PENDING
-                // ============================================
-
                 (confirmations, currentBlock, blockNumber) => {
-                    updateVerificationStatus(
-                        'polling',
-                        `<span class="polling-indicator"></span>
-                         ⏳ <strong>Waiting for confirmations...</strong> (${confirmations}/${minConfirmations})
-                         <br><small>Block: ${blockNumber || 'pending'} | Auto-checking every ${pollingInterval} seconds</small>
-                         <br><small>⚠️ Transaction ko ${minConfirmations} confirmations chahiye</small>`
-                    );
-
-                    showToast(
-                        `⏳ Confirmations ka wait... (${confirmations}/${minConfirmations})`,
-                        'info',
-                        3500
-                    );
+                    updateVerificationStatus('polling',
+                        `<span class="polling-indicator"></span><strong>Waiting for confirmations...</strong> (${num(confirmations)}/${minConfirmations})
+                         <br><small>Block: ${escapeHTML(blockNumber || 'pending')} | Auto-checking every ${pollingInterval} seconds</small>
+                         <br><small>The transaction needs ${minConfirmations} confirmations.</small>`);
+                    showToast(`Waiting for confirmations... (${num(confirmations)}/${minConfirmations})`, 'info', 3500);
                 },
-
-                // ============================================
                 // ON SUCCESS
-                // ============================================
-
                 (newBalance, creditedAmount, blockNumber) => {
                     successFired = true;
-
-                    const finalAmount =
-                        (creditedAmount !== undefined && creditedAmount !== null)
-                            ? Number(creditedAmount)
-                            : Number(amount);
-
-                    const finalBlock = blockNumber || 'confirmed';
-
-                    updateVerificationStatus(
-                        'success',
-                        `<i class="bi bi-check-circle-fill me-2"></i>
-                         ✅ <strong>Deposit Successfully Credited!</strong>
+                    const finalAmount = (creditedAmount !== undefined && creditedAmount !== null) ? Number(creditedAmount) : Number(amount);
+                    updateVerificationStatus('success',
+                        `<i class="bi bi-check-circle-fill me-2"></i><strong>Deposit Successfully Credited!</strong>
                          <br><small>Credited Amount: <strong>$${finalAmount.toFixed(6)} USDT</strong></small>
-                         <br><small>New Balance: <strong>$${Number(newBalance).toFixed(2)} USDT</strong></small>
-                         <br><small>🔒 Verified on BSC Block: <strong>${finalBlock}</strong></small>`
-                    );
-
-                    showToast(
-                        `✅ Deposit success! $${finalAmount.toFixed(4)} USDT aapke wallet me add ho gaya.`,
-                        'success',
-                        6000
-                    );
-
+                         <br><small>New Balance: <strong>$${num(newBalance).toFixed(2)} USDT</strong></small>
+                         <br><small>Verified on BSC Block: <strong>${escapeHTML(blockNumber || 'confirmed')}</strong></small>`);
+                    showToast(`Deposit successful! $${finalAmount.toFixed(4)} USDT added to your Deposit Wallet.`, 'success', 6000);
                     updateBalance(newBalance);
-
                     amountInput.value = '';
                     txHashInput.value = '';
+                    loadRecentDeposits(user.uid);
                 },
-
-                // ============================================
-                // ON ERROR CALLBACK
-                // ============================================
-
+                // ON ERROR
                 (error) => {
-                    if (successFired) {
-                        console.warn(
-                            'Ignoring error because success already fired:',
-                            error
-                        );
-                        return;
-                    }
-
-                    const errMsg =
-                        (typeof error === 'object' && error !== null)
-                            ? (error.error || error.message || String(error))
-                            : String(error);
-
-                    const chainAmt =
-                        (typeof error === 'object' && error !== null)
-                            ? error.blockchainAmount
-                            : undefined;
-
-                    const analysis = analyzeError(
-                        errMsg,
-                        amount,
-                        chainAmt
-                    );
-
-                    updateVerificationStatus(
-                        analysis.type === 'warning' ? 'error' : analysis.type,
-                        analysis.statusHTML
-                    );
-
-                    showToast(
-                        analysis.message,
-                        analysis.type,
-                        8000
-                    );
+                    if (successFired) return;
+                    const errMsg = (typeof error === 'object' && error !== null) ? (error.error || error.message || String(error)) : String(error);
+                    const chainAmt = (typeof error === 'object' && error !== null) ? error.blockchainAmount : undefined;
+                    const analysis = analyzeError(errMsg, amount, chainAmt);
+                    updateVerificationStatus(analysis.type === 'warning' ? 'error' : analysis.type, analysis.statusHTML);
+                    showToast(analysis.message, analysis.type, 8000);
                 }
             );
 
-            // ================================================
-            // RESULT HANDLING
-            // ================================================
-
             if (!successFired && result) {
-                // Amount mismatch.
                 if (result.amountMismatch) {
-                    const analysis = analyzeError(
-                        result.error,
-                        amount,
-                        result.blockchainAmount
-                    );
-
-                    updateVerificationStatus(
-                        analysis.type === 'warning' ? 'error' : analysis.type,
-                        analysis.statusHTML
-                    );
-
-                    showToast(
-                        analysis.message,
-                        analysis.type,
-                        8000
-                    );
-                }
-
-                // Already credited.
-                else if (result.alreadyCredited) {
-                    updateVerificationStatus(
-                        'success',
-                        `<i class="bi bi-check-circle-fill me-2"></i>
-                         ✅ <strong>Already Credited</strong>
-                         <br><small>Yeh transaction pehle hi aapke account me add ho chuka hai.</small>`
-                    );
-
-                    showToast(
-                        '✅ Yeh deposit pehle hi credit ho chuka hai.',
-                        'success',
-                        6000
-                    );
-                }
-
-                // Pending after maximum polling attempts.
-                else if (result.pending) {
-                    updateVerificationStatus(
-                        'info',
-                        `<i class="bi bi-hourglass-split me-2"></i>
-                         ⏳ <strong>Still waiting for confirmations</strong>
-                         <br><small>Please 1-2 minute baad try karein. Transaction auto-resume hoga.</small>`
-                    );
-                }
-
-                // Other errors.
-                else if (result.error) {
-                    const analysis = analyzeError(
-                        result.error,
-                        amount,
-                        result.blockchainAmount
-                    );
-
-                    updateVerificationStatus(
-                        analysis.type === 'warning' ? 'error' : analysis.type,
-                        analysis.statusHTML
-                    );
-
-                    showToast(
-                        analysis.message,
-                        analysis.type,
-                        8000
-                    );
+                    const analysis = analyzeError(result.error, amount, result.blockchainAmount);
+                    updateVerificationStatus(analysis.type === 'warning' ? 'error' : analysis.type, analysis.statusHTML);
+                    showToast(analysis.message, analysis.type, 8000);
+                } else if (result.alreadyCredited) {
+                    updateVerificationStatus('success',
+                        `<i class="bi bi-check-circle-fill me-2"></i><strong>Already Credited</strong>
+                         <br><small>This transaction has already been added to your account.</small>`);
+                    showToast('This deposit has already been credited.', 'success', 6000);
+                } else if (result.pending) {
+                    updateVerificationStatus('info',
+                        `<i class="bi bi-hourglass-split me-2"></i><strong>Still waiting for confirmations</strong>
+                         <br><small>Please try again in 1-2 minutes. Verification resumes automatically when you reopen this page.</small>`);
+                } else if (result.error) {
+                    const analysis = analyzeError(result.error, amount, result.blockchainAmount);
+                    updateVerificationStatus(analysis.type === 'warning' ? 'error' : analysis.type, analysis.statusHTML);
+                    showToast(analysis.message, analysis.type, 8000);
                 }
             }
-
         } catch (error) {
             console.error('Deposit error:', error);
-
             if (!successFired) {
-                const errMsg =
-                    (typeof error === 'object' && error !== null)
-                        ? (error.error || error.message || String(error))
-                        : String(error);
-
+                const errMsg = (typeof error === 'object' && error !== null) ? (error.error || error.message || String(error)) : String(error);
                 const analysis = analyzeError(errMsg, amount);
-
-                updateVerificationStatus(
-                    analysis.type === 'warning' ? 'error' : analysis.type,
-                    analysis.statusHTML
-                );
-
-                showToast(
-                    analysis.message,
-                    analysis.type,
-                    8000
-                );
+                updateVerificationStatus(analysis.type === 'warning' ? 'error' : analysis.type, analysis.statusHTML);
+                showToast(analysis.message, analysis.type, 8000);
             }
-
         } finally {
-            // Always restore the Verify button.
             verifyBtn.disabled = false;
             verifyBtn.innerHTML = originalBtnHTML;
         }
@@ -1264,131 +863,91 @@ function attachFormHandler(user) {
 }
 
 // ============================================================
-// 🔥 MAIN AUTH FLOW
+// STALE LOCK CLEANUP (only while the page is visible)
 // ============================================================
+function startCleanupTimer() {
+    stopCleanupTimer();
+    staleCleanupInterval = setInterval(() => {
+        if (document.hidden) return;
+        realCleanupStaleLocks(currentUid).catch((err) => console.warn('Periodic cleanup error:', err));
+    }, 5 * 60 * 1000);
+}
+function stopCleanupTimer() {
+    if (staleCleanupInterval) { clearInterval(staleCleanupInterval); staleCleanupInterval = null; }
+}
 
+function cleanup() {
+    stopCleanupTimer();
+    if (balanceListenerOff) { try { balanceListenerOff(); } catch (_) { /* ignore */ } balanceListenerOff = null; }
+}
+window.addEventListener('pagehide', cleanup);
+
+// ============================================================
+// MAIN
+// ============================================================
 onAuthStateChanged(auth, async (user) => {
     if (!user) {
-        window.location.href = 'login.html';
+        cleanup();
+        window.location.replace('login.html');
         return;
     }
+    if (started) return;
+    started = true;
+    currentUid = user.uid;
 
     try {
-        // Initial stale lock cleanup.
-        try {
-            await realCleanupStaleLocks();
-        } catch (err) {
-            console.warn('cleanupStaleLocks warning:', err);
+        try { await realCleanupStaleLocks(user.uid); } catch (err) { console.warn('cleanupStaleLocks warning:', err); }
+        startCleanupTimer();
+
+        // Small reads only (no full user download)
+        const [banned, name, level1, depositWallet, uidField] = await Promise.all([
+            get(ref(db, `users/${user.uid}/banned`)).then((s) => s.val()),
+            get(ref(db, `users/${user.uid}/name`)).then((s) => s.val()),
+            get(ref(db, `users/${user.uid}/teamStructure/level1`)).then((s) => s.val()),
+            get(ref(db, `users/${user.uid}/depositWallet`)).then((s) => s.val()),
+            get(ref(db, `users/${user.uid}/uid`)).then((s) => s.val())
+        ]);
+
+        if (banned === true || banned === 'true') {
+            showToast('Your account has been banned. Please contact support.', 'error');
+            cleanup();
+            try { await signOut(auth); } catch (_) { /* ignore */ }
+            setTimeout(() => window.location.replace('login.html'), 1500);
+            return;
         }
-
-        // Periodic stale lock cleanup (every 5 minutes).
-        if (staleCleanupInterval) {
-            clearInterval(staleCleanupInterval);
-        }
-
-        staleCleanupInterval = setInterval(() => {
-            realCleanupStaleLocks().catch(
-                err => console.warn('Periodic cleanup error:', err)
-            );
-        }, 5 * 60 * 1000);
-
-        // User data.
-        const userSnap = await get(
-            ref(db, 'users/' + user.uid)
-        );
-
-        if (!userSnap.exists()) {
-            window.location.href = 'dashboard.html';
+        if (name === null && uidField === null && depositWallet === null) {
+            // Record missing → dashboard knows how to set it up safely
+            window.location.replace('dashboard.html');
             return;
         }
 
-        const userData = userSnap.val();
+        const display = name || user.displayName || 'User';
+        if ($('sidebarName')) $('sidebarName').textContent = display;
+        if ($('sidebarUserId')) $('sidebarUserId').textContent = 'ID: ' + user.uid;
+        if ($('sidebarAvatar')) $('sidebarAvatar').textContent = (String(display).trim().charAt(0) || 'U').toUpperCase();
+        if ($('referralBadge')) $('referralBadge').textContent = String(num(level1));
 
-        const name = userData.name || 'User';
-        const username =
-            userData.username ||
-            userData.referralCode ||
-            'USER';
-
-        const sidebarName = document.getElementById('sidebarName');
-        const sidebarUserId = document.getElementById('sidebarUserId');
-        const sidebarAvatar = document.getElementById('sidebarAvatar');
-        const referralBadge = document.getElementById('referralBadge');
-
-        if (sidebarName) sidebarName.textContent = name;
-
-        if (sidebarUserId) {
-            sidebarUserId.textContent =
-                'ID: ' +
-                username.substring(0, 20) +
-                (username.length > 20 ? '...' : '');
-        }
-
-        if (sidebarAvatar) {
-            sidebarAvatar.textContent = name.charAt(0).toUpperCase();
-        }
-
-        if (referralBadge) {
-            referralBadge.textContent = userData.totalReferrals || 0;
-        }
-
-        const depositWallet = userData.depositWallet || 0;
-
-        // Render UI + attach handlers.
-        renderDepositUI(depositWallet);
-
-        await resumePendingVerifications(user.uid);
-
-        loadRecentDeposits(user.uid);
-        listenToBalance(user.uid);
+        renderDepositUI(num(depositWallet));
         attachFormHandler(user);
-
+        listenToBalance(user.uid);
+        loadRecentDeposits(user.uid);
+        await resumePendingVerifications(user.uid);
+        // A verification interrupted by a refresh can be resumed once its old
+        // heartbeat expires (about 45 seconds) - check again automatically.
+        setTimeout(() => { if (!document.hidden) resumePendingVerifications(user.uid); },
+            (WALLET_CONFIG.LOCK_HEARTBEAT_TIMEOUT || 45000) + 5000);
     } catch (error) {
         console.error('Error loading deposit page:', error);
-
-        const container = document.getElementById('depositContent');
-
+        started = false;
+        const container = $('depositContent');
         if (container) {
             container.innerHTML = `
-                <div class="empty-state" style="padding: 60px 20px;">
-                    <i class="bi bi-exclamation-triangle" style="color:var(--red);opacity:0.8;"></i>
-                    <h4 style="color:#fff;margin-bottom:8px;">Error Loading Page</h4>
-                    <p style="color:var(--text-muted);margin-bottom:20px;">
-                        ${escapeHTML(error.message || 'Please check your internet connection.')}
-                    </p>
-                    <button class="btn-refresh" onclick="location.reload()" style="max-width:200px;margin:0 auto;">
-                        <i class="bi bi-arrow-clockwise"></i>
-                        Refresh Page
-                    </button>
-                </div>
-            `;
+              <div class="state-box">
+                <i class="bi bi-exclamation-triangle" style="color:var(--rnd-red)"></i>
+                <h4>Error Loading Page</h4>
+                <p>${escapeHTML(error.message || 'Please check your internet connection.')}</p>
+                <button class="btn-primary-custom" type="button" onclick="location.reload()"><i class="bi bi-arrow-clockwise"></i>Refresh Page</button>
+              </div>`;
         }
-    }
-});
-
-// ============================================================
-// 🧹 CLEANUP
-// ============================================================
-
-window.addEventListener('beforeunload', () => {
-    if (staleCleanupInterval) {
-        clearInterval(staleCleanupInterval);
-        staleCleanupInterval = null;
-    }
-
-    if (depositsListenerOff) {
-        try {
-            depositsListenerOff();
-        } catch (_) {}
-
-        depositsListenerOff = null;
-    }
-
-    if (balanceListenerOff) {
-        try {
-            balanceListenerOff();
-        } catch (_) {}
-
-        balanceListenerOff = null;
     }
 });
