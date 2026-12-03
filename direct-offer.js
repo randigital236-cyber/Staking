@@ -1,888 +1,673 @@
 // ============================================================
-// direct-offer  (v4 - Live Realtime + Cost Optimised + Safe Final Sync)
-// File: direct-offer.js
-// 🔴 LIVE DATES: 20 Nov → 25 Nov 2026 (IST)
+// DIRECT-OFFER.JS — v5 (2026 redesign)
+// ------------------------------------------------------------
+// HOW TO RUN AN OFFER (owner):
+//   1. Add / edit the campaign in CAMPAIGNS below (id, name, dates, tiers).
+//   2. Set ACTIVE_CAMPAIGN_ID to that id. The page then shows the offer.
+//   3. withdrawOpen: true  → after the end date users can request payout.
+//      withdrawOpen: false → rewards are shown but withdrawal stays closed.
+//   ACTIVE_CAMPAIGN_ID = null → "Coming Soon" page (same as the live site now)
+//   plus each user's own offer withdrawal history (read-only).
 //
-// ⚠️ ज़रूरी: Firebase Rules में यह index होना चाहिए, वरना पूरा users node डाउनलोड होगा:
-//    "users": { ".indexOn": ["referredBy"] }
-// ⚠️ Admin panel को approve/paid/reject पर rewards/{uid}/status भी अपडेट करना चाहिए।
+// v5 changes (vs v4):
+//   [COST]   Rewards come from users/{uid}/directReferrals + each member's
+//            packages node only. v4 live-listened to the FULL user node of
+//            every referred user (all their transactions/history).
+//            Old accounts without the list fall back to the v4 query once.
+//   [FIX]    A paid / rejected withdrawal no longer blocks the next one when
+//            the admin's old lock record was not updated.
+//   [FIX]    Banned user cannot request; saved withdrawal address prefilled.
+//   [SAFE]   Same database paths as v4, so direct-offer-admin.html keeps
+//            working: <campaign>/purchases, user_claims, withdrawals,
+//            user_withdrawals, rewards (lock), transactions,
+//            users/{uid}/offer_transactions.
+//   Rewards are calculated in the browser; the admin page checks every
+//   request against the recorded purchases before paying (not tamper-proof
+//   without a server — the admin check is the safety net).
 // ============================================================
-
 import { initializeApp } from "firebase/app";
 import { getAuth, onAuthStateChanged, signOut } from "firebase/auth";
-import {
-  getDatabase, ref, get, update, runTransaction,
-  query, orderByChild, equalTo, onValue
-} from "firebase/database";
+import { getDatabase, ref, get, update, runTransaction, query, orderByChild, equalTo, onValue } from "firebase/database";
 
-// 🔥 LIVE FIREBASE CONFIG (rnd2-70080)
 const firebaseConfig = {
-  apiKey: "AIzaSyAz-TLmOhiy-_vHHmIjW8gyIOqTR_PT9o0",
-  authDomain: "rnd2-70080.firebaseapp.com",
-  databaseURL: "https://rnd2-70080-default-rtdb.asia-southeast1.firebasedatabase.app",
-  projectId: "rnd2-70080",
-  storageBucket: "rnd2-70080.firebasestorage.app",
-  messagingSenderId: "468625887938",
-  appId: "1:468625887938:web:5cb4ddbcf31b6fc0a4615b",
-  measurementId: "G-ELVJD5NQKB"
+    apiKey: "AIzaSyAz-TLmOhiy-_vHHmIjW8gyIOqTR_PT9o0",
+    authDomain: "rnd2-70080.firebaseapp.com",
+    databaseURL: "https://rnd2-70080-default-rtdb.asia-southeast1.firebasedatabase.app",
+    projectId: "rnd2-70080",
+    storageBucket: "rnd2-70080.firebasestorage.app",
+    messagingSenderId: "468625887938",
+    appId: "1:468625887938:web:5cb4ddbcf31b6fc0a4615b",
+    measurementId: "G-ELVJD5NQKB"
 };
-
-const app  = initializeApp(firebaseConfig);
+const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
-const db   = getDatabase(app);
+const db = getDatabase(app);
 
 // ============================================================
-// 🎯 CONFIG
+// 🎯 OFFER CONFIG  (owner edits only this block)
 // ============================================================
-const CAMPAIGN = {
-  id: "bumper_referral_offer_2026",
-  name: "Bumper Referral Offer 2026",
-  // 🔴 LIVE DATES: 20 Nov 2026 to 25 Nov 2026
-  startDate: new Date("2026-11-20T00:00:00+05:30"),
-  endDate:   new Date("2026-11-25T23:59:59.999+05:30"),
-  tiers: [
-    { min: 50,   max: 100,      reward: 10,  key: "50",   label: "$50 – $99"   },
-    { min: 100,  max: 200,      reward: 20,  key: "100",  label: "$100 – $199" },
-    { min: 200,  max: 500,      reward: 40,  key: "200",  label: "$200 – $499" },
-    { min: 500,  max: 1000,     reward: 80,  key: "500",  label: "$500 – $999" },
-    { min: 1000, max: Infinity, reward: 200, key: "1000", label: "$1,000+"     }
-  ]
-};
-
-// ⚠️ users में referrer field
-const REFERRER_FIELDS = ["referredBy"];
-
-const MIN_WITHDRAW = 1;                    // न्यूनतम withdrawal (USDT)
-const FINAL_CACHE_MS = 30 * 60 * 1000;     // 🆕 ऑफर खत्म होने के बाद final रकम का कैशे (30 मिनट)
-const FINAL_GRACE_MS = 30 * 1000;          // 🆕 ऑफर खत्म होने के बाद 30 सेकंड तक listener चालू (देर से लिखी खरीद के लिए)
-const RECOMPUTE_DEBOUNCE_MS = 250;         // 🆕 बार-बार UI recompute रोकने के लिए
-
-const P = CAMPAIGN.id;
-
-function getTierForAmount(amount) {
-  const amt = Number(amount || 0);
-  if (!amt || amt < CAMPAIGN.tiers[0].min) return null;
-  for (const t of CAMPAIGN.tiers) if (amt >= t.min && amt < t.max) return t;
-  return null;
-}
-
+const CAMPAIGNS = [
+    {
+        id: "bumper_referral_offer_2026",
+        name: "Bumper Referral Offer 2026",
+        start: "2026-11-20T00:00:00+05:30",
+        end: "2026-11-25T23:59:59.999+05:30",
+        withdrawOpen: false,
+        minWithdraw: 1,
+        tiers: [
+            { min: 50, max: 100, reward: 10, key: "50", label: "$50 – $99" },
+            { min: 100, max: 200, reward: 20, key: "100", label: "$100 – $199" },
+            { min: 200, max: 500, reward: 40, key: "200", label: "$200 – $499" },
+            { min: 500, max: 1000, reward: 80, key: "500", label: "$500 – $999" },
+            { min: 1000, max: Infinity, reward: 200, key: "1000", label: "$1,000+" }
+        ]
+    }
+];
+const ACTIVE_CAMPAIGN_ID = null;      // e.g. "bumper_referral_offer_2026"
 // ============================================================
-// DOM REFS
-// ============================================================
-const $ = id => document.getElementById(id);
-const el = {
-  loadingOverlay: $("loadingOverlay"), toastContainer: $("toastContainer"),
-  userAvatar: $("userAvatar"), userName: $("userName"), logoutBtn: $("logoutBtn"),
-  campaignTitle: $("campaignTitle"), campaignDates: $("campaignDates"),
-  campaignDuration: $("campaignDuration"), campaignStatusBadge: $("campaignStatusBadge"),
-  countdownDays: $("countdownDays"), countdownHours: $("countdownHours"),
-  countdownMinutes: $("countdownMinutes"), countdownSeconds: $("countdownSeconds"),
-  countdownWrapper: $("countdownWrapper"), campaignEndedMessage: $("campaignEndedMessage"),
-  walletAmount: $("walletAmount"), walletStatusText: $("walletStatusText"),
-  finalBadge: $("finalBadge"),
-  statEligibleIds: $("statEligibleIds"), statEligibleReward: $("statEligibleReward"),
-  statRewardNote: $("statRewardNote"), statWithdrawable: $("statWithdrawable"),
-  statWithdrawNote: $("statWithdrawNote"), statPaid: $("statPaid"),
-  referralLinkDisplay: $("referralLinkDisplay"), referralCodeDisplay: $("referralCodeDisplay"),
-  copyReferralBtn: $("copyReferralBtn"),
-  withdrawAmount: $("withdrawAmount"), withdrawalInfoBox: $("withdrawalInfoBox"),
-  withdrawalInfoText: $("withdrawalInfoText"), withdrawalDetails: $("withdrawalDetails"),
-  detailAmount: $("detailAmount"), detailWallet: $("detailWallet"),
-  detailPaidDate: $("detailPaidDate"), detailTxHash: $("detailTxHash"),
-  walletFormGroup: $("walletFormGroup"), walletAddressInput: $("walletAddressInput"),
-  walletValidationMsg: $("walletValidationMsg"), withdrawBtn: $("withdrawBtn"),
-  withdrawalStatus: $("withdrawalStatus"),
-  daysPopup: $("daysPopup"), popupCloseBtn: $("popupCloseBtn"),
-  confirmationModal: $("confirmationModal"), confirmAmount: $("confirmAmount"),
-  confirmWallet: $("confirmWallet"), confirmCancel: $("confirmCancel"),
-  confirmSubmit: $("confirmSubmit"),
-  rewardsTableBody: $("rewardsTableBody")
-};
 
-let currentUserId = null;
-let currentUserData = null;
-let calculatedRewards = emptyRewards();
-let earnedState = { totalEarned: 0, counts: {}, breakdown: {} };
-let withdrawalsData = {};
-let countdownInterval = null;
-let isProcessingWithdrawal = false;
-let isSyncing = false;
-let unsubWithdrawals = null;
-let withdrawalAmountInput = null;
-let lastStatus = null;
-let booted = false;
-let amountPrefilled = false;
+const DOMAIN = "https://staking.randigital.in";
+const AUTO_REFRESH_MS = 2 * 60 * 1000;      // while the offer is running
+const FINAL_CACHE_MS = 30 * 60 * 1000;      // after it ended
+const BATCH = 10;
 
-// 🆕 Live rewards state
-let rewardsListening = false;
-let refUnsubs = [];
-let referredBuckets = {};
-let expectedBuckets = 0;
-let recomputeTimer = null;
-let finalizeTimer = null;
-let rewardsReady = false;     // ENDED के बाद final रकम लोड होने तक withdraw बंद
-let claimedIds = null;        // user_claims सिर्फ एक बार पढ़ी जाती है
-let auditChain = Promise.resolve();
+const $ = (id) => document.getElementById(id);
+const C = CAMPAIGNS.find((c) => c.id === ACTIVE_CAMPAIGN_ID) || null;
+const P = C ? C.id : null;
+const START = C ? new Date(C.start).getTime() : 0;
+const END = C ? new Date(C.end).getTime() : 0;
 
-function emptyRewards() {
-  return {
-    totalEarned: 0, paidAmount: 0, pendingAmount: 0, withdrawable: 0,
-    counts: {}, breakdown: {}, currentStatus: "available", currentWithdrawal: null
-  };
-}
-
-// ============================================================
-// ⏱️ SERVER TIME (device की घड़ी बदलकर withdraw unlock नहीं हो सकेगा)
-// ============================================================
+let uid = null;
+let me = {};
 let serverOffset = 0;
-function getNow() { return new Date(Date.now() + serverOffset); }
-
-function initServerTime() {
-  return new Promise(resolve => {
-    let done = false;
-    const t = setTimeout(() => { if (!done) { done = true; resolve(); } }, 3000);
-    onValue(ref(db, ".info/serverTimeOffset"), snap => {
-      serverOffset = Number(snap.val() || 0);
-      if (!done) { done = true; clearTimeout(t); resolve(); }
-    });
-  });
-}
-
-function getCampaignStatus() {
-  const now = getNow().getTime();
-  if (now < CAMPAIGN.startDate.getTime()) return "UPCOMING";
-  if (now <= CAMPAIGN.endDate.getTime()) return "ACTIVE";
-  return "ENDED";
-}
+let earned = { total: 0, counts: {}, breakdown: {}, purchases: [] };
+let rewardsReady = false;
+let withdrawalsData = {};
+let busy = false;
+let loading = false;
+let lastStatus = null;
+let timers = [];
+const unsubs = [];
+let claimedIds = null;
 
 // ============================================================
-// UTILS
+// Helpers
 // ============================================================
-const round2 = n => Math.round(Number(n || 0) * 100) / 100;
-function fmt(n) { return Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
-function validateBEP20Wallet(a) { return typeof a === "string" && /^0x[a-fA-F0-9]{40}$/.test(a.trim()); }
+const now = () => Date.now() + serverOffset;
+const round2 = (n) => Math.round(Number(n || 0) * 100) / 100;
+const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+const fmt = (n) => num(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const isAddr = (a) => typeof a === "string" && /^0x[a-fA-F0-9]{40}$/.test(a.trim());
+const genId = (p) => p + "_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+const dOpt = { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" };
+const fDate = (t) => t ? new Date(t).toLocaleDateString("en-IN", dOpt) : "—";
+const fDateTime = (t) => t ? new Date(t).toLocaleString("en-IN", { ...dOpt, hour: "2-digit", minute: "2-digit" }) : "—";
 
 function toMillis(v) {
-  if (v == null || v === "") return NaN;
-  if (typeof v === "number") return v < 1e12 ? v * 1000 : v;
-  if (typeof v === "object" && typeof v.seconds === "number") return v.seconds * 1000;
-  const n = Number(v);
-  if (!isNaN(n)) return n < 1e12 ? n * 1000 : n;
-  return Date.parse(v);
+    if (v == null || v === "") return NaN;
+    if (typeof v === "number") return v < 1e12 ? v * 1000 : v;
+    if (typeof v === "object" && typeof v.seconds === "number") return v.seconds * 1000;
+    const n = Number(v);
+    if (!isNaN(n)) return n < 1e12 ? n * 1000 : n;
+    return Date.parse(v);
 }
 
 function showToast(message, type = "success") {
-  const container = el.toastContainer;
-  if (!container) return;
-  const toast = document.createElement("div");
-  toast.className = `toast-custom ${type}`;
-  const iconMap = { success: "bi-check-circle-fill", error: "bi-exclamation-triangle-fill", warning: "bi-exclamation-triangle-fill", info: "bi-info-circle-fill" };
-  const icon = document.createElement("i");
-  icon.className = `bi ${iconMap[type] || iconMap.success}`;
-  const span = document.createElement("span");
-  span.className = "toast-msg";
-  span.textContent = message;
-  toast.append(icon, span);
-  container.appendChild(toast);
-  setTimeout(() => { toast.style.opacity = "0"; toast.style.transform = "translateX(100%)"; setTimeout(() => toast.remove(), 300); }, 5000);
+    const c = $("toastContainer");
+    if (!c) return;
+    const t = document.createElement("div");
+    t.className = `toast-custom ${type === "success" ? "success" : "error"}`;
+    const i = document.createElement("i");
+    i.className = "bi " + (type === "success" ? "bi-check-circle-fill text-success" : "bi-exclamation-triangle-fill text-danger");
+    const s = document.createElement("span");
+    s.className = "toast-msg";
+    s.textContent = message;
+    t.append(i, s);
+    while (c.children.length >= 3) c.firstElementChild.remove();
+    c.appendChild(t);
+    setTimeout(() => { t.style.opacity = "0"; setTimeout(() => t.remove(), 300); }, 5000);
 }
 
-function generateId(prefix) {
-  return prefix + "_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+async function copyText(text, label) {
+    try { await navigator.clipboard.writeText(text); showToast(`${label} copied!`); }
+    catch { showToast("Copy failed. Please copy manually.", "error"); }
+}
+
+function tierFor(amount) {
+    const a = num(amount);
+    if (!C || a < C.tiers[0].min) return null;
+    return C.tiers.find((t) => a >= t.min && a < t.max) || null;
+}
+
+function campaignStatus() {
+    const t = now();
+    if (t < START) return "UPCOMING";
+    if (t <= END) return "ACTIVE";
+    return "ENDED";
+}
+
+function initServerTime() {
+    return new Promise((resolve) => {
+        let done = false;
+        const t = setTimeout(() => { if (!done) { done = true; resolve(); } }, 3000);
+        unsubs.push(onValue(ref(db, ".info/serverTimeOffset"), (snap) => {
+            serverOffset = Number(snap.val() || 0);
+            if (!done) { done = true; clearTimeout(t); resolve(); }
+        }));
+    });
 }
 
 // ============================================================
-// 💾 SAFE CACHE (🆕 campaign-specific key, crash-proof)
+// Profile (small fields only)
 // ============================================================
-const cacheKey = uid => `offer_sync_${P}_${uid}`;
-
-function readCache(uid) {
-  try {
-    const s = localStorage.getItem(cacheKey(uid));
-    if (!s) return null;
-    const c = JSON.parse(s);
-    return c && c.earnedState && typeof c.time === "number" ? c : null;
-  } catch { return null; }
-}
-
-function writeCache(uid, final) {
-  try {
-    localStorage.setItem(cacheKey(uid), JSON.stringify({ time: Date.now(), final: !!final, earnedState }));
-  } catch { /* private mode / quota — ignore */ }
+async function loadMe() {
+    const f = ["name", "username", "email", "referralCode", "banned", "teamStructure", "totalReferrals"];
+    const snaps = await Promise.all([...f.map((k) => get(ref(db, `users/${uid}/${k}`))), get(ref(db, `users/${uid}/withdrawalSettings/savedAddress`)).catch(() => null)]);
+    f.forEach((k, i) => { me[k] = snaps[i].val(); });
+    me.savedAddress = snaps[f.length] && snaps[f.length].exists() ? String(snaps[f.length].val() || "") : "";
+    me.refCode = me.referralCode || uid.substring(0, 8);
+    me.isBanned = me.banned === true || me.banned === "true";
+    const name = me.name || me.username || "User";
+    if ($("sidebarName")) $("sidebarName").textContent = name;
+    if ($("sidebarUserId")) $("sidebarUserId").textContent = "ID: " + uid;
+    if ($("sidebarAvatar")) $("sidebarAvatar").textContent = (String(name).trim().charAt(0) || "U").toUpperCase();
+    if ($("referralBadge")) $("referralBadge").textContent = num((me.teamStructure || {}).level1) || num(me.totalReferrals);
 }
 
 // ============================================================
-// ⏱️ COUNTDOWN
+// Rewards — direct referrals' packages bought inside the offer dates
 // ============================================================
-function startCountdown() {
-  if (countdownInterval) clearInterval(countdownInterval);
+async function loadMembers() {
+    // { memberUid: { name, packages|null } }
+    const out = {};
+    const listSnap = await get(ref(db, `users/${uid}/directReferrals`));
+    const list = listSnap.val() || {};
+    Object.entries(list).forEach(([k, v]) => {
+        const m = (v && typeof v === "object" && v.uid) ? String(v.uid) : k;
+        if (m && m !== uid) out[m] = { name: (v && v.name) || "", packages: null };
+    });
 
-  const tick = () => {
-    const now = getNow().getTime();
-    const start = CAMPAIGN.startDate.getTime();
-    const end = CAMPAIGN.endDate.getTime();
-
-    const s = getCampaignStatus();
-    if (s !== lastStatus) {
-      const prev = lastStatus;
-      lastStatus = s;
-      updateUI();
-      handleStatusChange(s, prev);
+    const expected = num((me.teamStructure || {}).level1);
+    if (Object.keys(out).length < expected) {
+        // Old accounts: list incomplete → one-time query by referredBy (v4 method)
+        const vals = [...new Set([me.refCode, uid].filter(Boolean))];
+        const snaps = await Promise.all(vals.map((v) => get(query(ref(db, "users"), orderByChild("referredBy"), equalTo(v))).catch(() => null)));
+        snaps.forEach((s) => s && s.forEach((c) => {
+            if (c.key === uid) return;
+            const v = c.val() || {};
+            out[c.key] = { name: v.name || v.username || (out[c.key] && out[c.key].name) || "", packages: v.packages || {} };
+        }));
     }
 
-    if (now > end) {
-      if (el.countdownWrapper) el.countdownWrapper.style.display = "none";
-      if (el.campaignEndedMessage) el.campaignEndedMessage.style.display = "block";
-      if (countdownInterval) { clearInterval(countdownInterval); countdownInterval = null; }
-      return;
+    const need = Object.keys(out).filter((m) => out[m].packages === null);
+    for (let i = 0; i < need.length; i += BATCH) {
+        const part = need.slice(i, i + BATCH);
+        const snaps = await Promise.all(part.map((m) => get(ref(db, `users/${m}/packages`)).catch(() => null)));
+        part.forEach((m, j) => { out[m].packages = (snaps[j] && snaps[j].val()) || {}; });
     }
-    if (el.countdownWrapper) el.countdownWrapper.style.display = "";
-    if (el.campaignEndedMessage) el.campaignEndedMessage.style.display = "none";
-
-    const diff = (now < start ? start : end) - now;
-    const days = Math.floor(diff / 86400000);
-    const hours = Math.floor((diff % 86400000) / 3600000);
-    const minutes = Math.floor((diff % 3600000) / 60000);
-    const seconds = Math.floor((diff % 60000) / 1000);
-
-    if (el.countdownDays) el.countdownDays.textContent = String(days).padStart(2, "0");
-    if (el.countdownHours) el.countdownHours.textContent = String(hours).padStart(2, "0");
-    if (el.countdownMinutes) el.countdownMinutes.textContent = String(minutes).padStart(2, "0");
-    if (el.countdownSeconds) el.countdownSeconds.textContent = String(seconds).padStart(2, "0");
-  };
-
-  tick();
-  countdownInterval = setInterval(tick, 1000);
+    return out;
 }
 
-// ============================================================
-// 📋 REWARD TABLE
-// ============================================================
-function renderRewardsTable() {
-  if (!el.rewardsTableBody) return;
-  el.rewardsTableBody.innerHTML = CAMPAIGN.tiers.map((t, i) => {
-    const isLast = i === CAMPAIGN.tiers.length - 1;
-    return `
-      <tr class="${isLast ? "highlight-row" : ""}">
-        <td><strong>${t.label}</strong></td>
-        <td><span class="gold-text ${isLast ? "big" : ""}">$${t.reward}</span>${isLast ? '<span class="star">★</span>' : ""}</td>
-      </tr>`;
-  }).join("");
-}
-
-// ============================================================
-// 💵 WITHDRAWAL AMOUNT INPUT
-// ============================================================
-function injectWithdrawalInput() {
-  if (document.getElementById("withdrawAmountInput")) return;
-  const formGroup = el.walletFormGroup;
-  if (!formGroup) return;
-  const amountDiv = document.createElement("div");
-  amountDiv.className = "form-group mt-3";
-  amountDiv.innerHTML = `
-    <label><i class="bi bi-cash me-1"></i> Withdrawal Amount (USDT)</label>
-    <input type="number" id="withdrawAmountInput" class="form-control-custom" placeholder="Enter amount" min="${MIN_WITHDRAW}" step="0.01"/>
-    <div id="amountValidationMsg" class="wallet-validation-msg"></div>`;
-  formGroup.parentNode.insertBefore(amountDiv, formGroup);
-  withdrawalAmountInput = document.getElementById("withdrawAmountInput");
-}
-
-// ============================================================
-// 👤 PROFILE (सिर्फ एक बार)
-// ============================================================
-async function loadProfile(uid) {
-  const snap = await get(ref(db, `users/${uid}`));
-  // 🆕 profile न मिले तब भी पेज अटकेगा नहीं
-  currentUserData = snap.exists() ? (snap.val() || {}) : {};
-  const name = currentUserData.name || currentUserData.username || "User";
-  if (el.userName) el.userName.textContent = name;
-  if (el.userAvatar) el.userAvatar.textContent = name.charAt(0).toUpperCase();
-  const refCode = currentUserData.referralCode || uid.substring(0, 8);
-  currentUserData._refCode = refCode;
-  if (el.referralCodeDisplay) el.referralCodeDisplay.textContent = refCode;
-  if (el.referralLinkDisplay) el.referralLinkDisplay.textContent = `https://staking.randigital.in/register.html?ref=${refCode}`;
-}
-
-// ============================================================
-// 🔥 REWARD CALCULATION (सिर्फ अपने referred users — query से)
-// ============================================================
-function referrerValues(uid) {
-  return [...new Set([currentUserData?._refCode, uid].filter(Boolean))];
-}
-
-// ऑफर खत्म होने के बाद एक बार का fetch (listener नहीं)
-async function fetchReferredUsers(uid) {
-  const jobs = [];
-  for (const f of REFERRER_FIELDS)
-    for (const v of referrerValues(uid))
-      jobs.push(get(query(ref(db, "users"), orderByChild(f), equalTo(v))));
-  const snaps = await Promise.all(jobs);
-  const out = {};
-  snaps.forEach(s => s.forEach(c => { if (c.key !== uid) out[c.key] = c.val(); }));
-  return out;
-}
-
-function computeFromReferred(referred) {
-  const counts = {}, breakdown = {};
-  CAMPAIGN.tiers.forEach(t => { counts[t.key] = 0; breakdown[t.key] = 0; });
-  const purchases = [];
-  let totalEarned = 0;
-  const start = CAMPAIGN.startDate.getTime();
-  const end = CAMPAIGN.endDate.getTime();
-
-  for (const [buyerUid, data] of Object.entries(referred)) {
-    for (const [pkgId, pkg] of Object.entries((data && data.packages) || {})) {
-      if (!pkg || (pkg.status !== "active" && pkg.status !== "completed")) continue;
-      const amt = Number(pkg.usdtAmount || 0);
-      const tier = getTierForAmount(amt);
-      if (!tier) continue;
-      const t = toMillis(pkg.purchaseDate || pkg.timestamp || pkg.createdAt);
-      if (isNaN(t) || t < start || t > end) continue;
-
-      counts[tier.key]++;
-      breakdown[tier.key] += tier.reward;
-      totalEarned += tier.reward;
-      purchases.push({ purchaseId: `${buyerUid}_${pkgId}`, buyerUid, amt, tier, time: t });
+function compute(members) {
+    const counts = {}, breakdown = {};
+    C.tiers.forEach((t) => { counts[t.key] = 0; breakdown[t.key] = 0; });
+    const purchases = [];
+    let total = 0;
+    for (const [buyerUid, m] of Object.entries(members)) {
+        for (const [pkgId, pkg] of Object.entries(m.packages || {})) {
+            if (!pkg || (pkg.status !== "active" && pkg.status !== "completed") || pkg.refunded === true) continue;
+            const amt = num(pkg.usdtAmount ?? pkg.totalAmount);
+            const tier = tierFor(amt);
+            if (!tier) continue;
+            const t = toMillis(pkg.purchaseDate || pkg.timestamp || pkg.createdAt);
+            if (isNaN(t) || t < START || t > END) continue;
+            counts[tier.key]++;
+            breakdown[tier.key] += tier.reward;
+            total += tier.reward;
+            purchases.push({ purchaseId: `${buyerUid}_${pkgId}`, buyerUid, buyerName: m.name, amt, tier, time: t });
+        }
     }
-  }
-  return { counts, breakdown, totalEarned, purchases };
+    purchases.sort((a, b) => b.time - a.time);
+    return { total: round2(total), counts, breakdown, purchases };
 }
 
-// 🆕 Audit write (admin के लिए रिकॉर्ड) — user_claims सिर्फ एक बार पढ़ी जाती है
-function queueAudit(uid, purchases) {
-  auditChain = auditChain.then(async () => {
+// Audit records for the admin page (same paths as v4, written once per purchase)
+async function writeAudit(purchases) {
     try {
-      if (claimedIds === null) {
-        const s = await get(ref(db, `${P}/user_claims/${uid}`));
-        claimedIds = new Set(Object.keys(s.val() || {}));
-      }
-      const updates = {};
-      const newIds = [];
-      for (const p of purchases) {
-        if (claimedIds.has(p.purchaseId)) continue;
-        updates[`purchases/${p.purchaseId}`] = {
-          purchaseId: p.purchaseId, buyerUid: p.buyerUid, directReferrerUid: uid,
-          packageAmount: p.amt, tierKey: p.tier.key, rewardAmount: p.tier.reward,
-          status: "completed", timestamp: p.time, campaignId: P
-        };
-        updates[`user_claims/${uid}/${p.purchaseId}`] = {
-          purchaseId: p.purchaseId, amount: p.amt, tierKey: p.tier.key,
-          reward: p.tier.reward, claimedAt: Date.now()
-        };
-        newIds.push(p.purchaseId);
-      }
-      if (newIds.length) {
-        await update(ref(db, P), updates);
-        newIds.forEach(id => claimedIds.add(id));
-      }
+        if (claimedIds === null) {
+            const s = await get(ref(db, `${P}/user_claims/${uid}`));
+            claimedIds = new Set(Object.keys(s.val() || {}));
+        }
+        const updates = {};
+        const fresh = [];
+        for (const p of purchases) {
+            if (claimedIds.has(p.purchaseId)) continue;
+            updates[`purchases/${p.purchaseId}`] = {
+                purchaseId: p.purchaseId, buyerUid: p.buyerUid, directReferrerUid: uid,
+                packageAmount: p.amt, tierKey: p.tier.key, rewardAmount: p.tier.reward,
+                status: "completed", timestamp: p.time, campaignId: P
+            };
+            updates[`user_claims/${uid}/${p.purchaseId}`] = {
+                purchaseId: p.purchaseId, amount: p.amt, tierKey: p.tier.key, reward: p.tier.reward, claimedAt: Date.now()
+            };
+            fresh.push(p.purchaseId);
+        }
+        if (fresh.length) { await update(ref(db, P), updates); fresh.forEach((id) => claimedIds.add(id)); }
     } catch (e) { console.warn("Audit write skipped:", e.message); }
-  });
 }
 
-// referred डेटा से कुल रकम निकालकर UI अपडेट
-function applyReferred(referred, isFinal) {
-  const res = computeFromReferred(referred);
-  earnedState = { totalEarned: res.totalEarned, counts: res.counts, breakdown: res.breakdown };
-  rewardsReady = getCampaignStatus() !== "ENDED" || !!isFinal;
-  if (rewardsReady) writeCache(currentUserId, getCampaignStatus() === "ENDED");
-  recomputeBalances();
-  updateUI();
-  if (currentUserId) queueAudit(currentUserId, res.purchases);
+const cacheKey = () => `offer_sync_v5_${P}_${uid}`;
+function readCache() {
+    try { const c = JSON.parse(localStorage.getItem(cacheKey()) || "null"); return c && c.earned && typeof c.time === "number" ? c : null; } catch { return null; }
+}
+function writeCache() {
+    try { localStorage.setItem(cacheKey(), JSON.stringify({ time: Date.now(), earned })); } catch { /* ignore */ }
 }
 
-// ---------- 🆕 LIVE LISTENER (ऑफर चालू रहते) ----------
-// पहली बार एक बार डाउनलोड, फिर सिर्फ बदलाव आते हैं → नई खरीद तुरंत दिखती है
-function mergeBuckets() {
-  const out = {};
-  Object.values(referredBuckets).forEach(b => Object.assign(out, b));
-  return out;
-}
-
-function allBucketsReady() {
-  return expectedBuckets > 0 && Object.keys(referredBuckets).length >= expectedBuckets;
-}
-
-function scheduleRecompute() {
-  if (recomputeTimer) clearTimeout(recomputeTimer);
-  recomputeTimer = setTimeout(() => {
-    recomputeTimer = null;
-    if (!allBucketsReady()) return;
-    applyReferred(mergeBuckets(), false);
-  }, RECOMPUTE_DEBOUNCE_MS);
-}
-
-function startRewardsListener(uid) {
-  if (rewardsListening || !currentUserData) return;
-  rewardsListening = true;
-  referredBuckets = {};
-  const jobs = [];
-  for (const f of REFERRER_FIELDS)
-    for (const v of referrerValues(uid))
-      jobs.push({ f, v });
-  expectedBuckets = jobs.length;
-
-  jobs.forEach(({ f, v }) => {
-    const key = `${f}:${v}`;
-    const unsub = onValue(
-      query(ref(db, "users"), orderByChild(f), equalTo(v)),
-      snap => {
-        const bucket = {};
-        snap.forEach(c => { if (c.key !== uid) bucket[c.key] = c.val(); });
-        referredBuckets[key] = bucket;
-        scheduleRecompute();
-      },
-      err => {
-        console.error("Referral listener error:", err);
-        if (!referredBuckets[key]) { referredBuckets[key] = {}; scheduleRecompute(); }
-      }
-    );
-    refUnsubs.push(unsub);
-  });
-}
-
-function stopRewardsListener() {
-  refUnsubs.forEach(u => { try { u(); } catch {} });
-  refUnsubs = [];
-  referredBuckets = {};
-  expectedBuckets = 0;
-  rewardsListening = false;
-  if (recomputeTimer) { clearTimeout(recomputeTimer); recomputeTimer = null; }
-}
-
-// ---------- 🆕 FINAL (ऑफर खत्म होने के बाद) ----------
-async function loadFinalRewards(uid, force = false) {
-  if (isSyncing || !currentUserData) return;
-
-  if (!force) {
-    const c = readCache(uid);
-    if (c && c.final && Date.now() - c.time < FINAL_CACHE_MS) {
-      earnedState = c.earnedState;
-      rewardsReady = true;
-      recomputeBalances();
-      updateUI();
-      return;
+async function refreshRewards(force = false) {
+    if (loading) return;
+    const status = campaignStatus();
+    if (status === "UPCOMING") { rewardsReady = true; renderOffer(); return; }
+    if (status === "ENDED" && !force) {
+        const c = readCache();
+        if (c && Date.now() - c.time < FINAL_CACHE_MS) { earned = c.earned; rewardsReady = true; renderOffer(); return; }
     }
-  }
-
-  isSyncing = true;
-  try {
-    const referred = await fetchReferredUsers(uid);
-    applyReferred(referred, true);
-  } catch (err) {
-    console.error("Final sync error:", err);
-    showToast("Could not load your final rewards. Please refresh.", "error");
-  } finally {
-    isSyncing = false;
-  }
-}
-
-// ऑफर लाइव पेज पर ही खत्म हुआ: 30 सेकंड ग्रेस के बाद listener का डेटा final कर दो (कोई नया डाउनलोड नहीं)
-function finalizeFromListener() {
-  finalizeTimer = null;
-  const uid = currentUserId;
-  if (!uid) return;
-  const ready = allBucketsReady();
-  const referred = mergeBuckets();
-  stopRewardsListener();
-  if (ready) applyReferred(referred, true);
-  else loadFinalRewards(uid, true);
-}
-
-function handleStatusChange(s, prev) {
-  if (!currentUserId || !currentUserData) return;
-  if (s === "ACTIVE") {
-    startRewardsListener(currentUserId);
-  } else if (s === "ENDED") {
-    if (rewardsListening && prev !== null) {
-      rewardsReady = false;          // final होने तक withdraw बंद
-      updateUI();
-      if (!finalizeTimer) finalizeTimer = setTimeout(finalizeFromListener, FINAL_GRACE_MS);
-    } else if (!rewardsListening) {
-      loadFinalRewards(currentUserId);
+    loading = true;
+    setRefreshing(true);
+    try {
+        const members = await loadMembers();
+        earned = compute(members);
+        rewardsReady = true;
+        if (campaignStatus() === "ENDED") writeCache();
+        renderOffer();
+        writeAudit(earned.purchases);
+    } catch (e) {
+        console.error("Rewards load error:", e);
+        showToast("Could not load your offer rewards. Tap Refresh.", "error");
+    } finally {
+        loading = false;
+        setRefreshing(false);
     }
-  }
+}
+
+function setRefreshing(on) {
+    const b = $("offerRefreshBtn");
+    if (!b) return;
+    b.disabled = on;
+    b.innerHTML = on ? '<span class="spinner-border spinner-border-sm"></span> Updating' : '<i class="bi bi-arrow-clockwise"></i> Refresh';
 }
 
 // ============================================================
-// 🏦 WITHDRAWALS (सिर्फ अपना डेटा)
+// Withdrawals
 // ============================================================
-function listenWithdrawals(uid) {
-  if (unsubWithdrawals) unsubWithdrawals();
-  unsubWithdrawals = onValue(ref(db, `${P}/user_withdrawals/${uid}`), snap => {
-    withdrawalsData = snap.val() || {};
-    recomputeBalances();
-    updateUI();
-  }, err => console.error("Withdrawal listener error:", err));
-}
-
-function recomputeBalances() {
-  let paid = 0, pending = 0, hasPending = false, hasApproved = false;
-  let latest = null;
-
-  for (const w of Object.values(withdrawalsData)) {
-    const amt = Number(w.amount || 0);
-    if (w.status === "paid") paid += amt;
-    else if (w.status === "pending") { pending += amt; hasPending = true; }
-    else if (w.status === "approved") { pending += amt; hasApproved = true; }
-    if (!latest || (w.requestedAt || 0) > (latest.requestedAt || 0)) latest = w;
-  }
-
-  const currentStatus = hasPending ? "pending" : hasApproved ? "approved" : (latest ? latest.status : "available");
-  calculatedRewards = {
-    totalEarned: earnedState.totalEarned,
-    paidAmount: round2(paid),
-    pendingAmount: round2(pending),
-    withdrawable: Math.max(0, round2(earnedState.totalEarned - paid - pending)),
-    counts: earnedState.counts, breakdown: earnedState.breakdown,
-    currentStatus, currentWithdrawal: latest
-  };
-}
-
-function startAutoSync(uid) {
-  stopAutoSync();
-  // 🆕 कैशे से तुरंत दिखाओ (कोई डाउनलोड नहीं), असली डेटा live/final से आएगा
-  const status = getCampaignStatus();
-  if (status !== "UPCOMING") {
-    const c = readCache(uid);
-    if (c) { earnedState = c.earnedState; recomputeBalances(); updateUI(); }
-  }
-  listenWithdrawals(uid);
-  // rewards listener / final fetch countdown के status-change से शुरू होता है
-  if (lastStatus !== null) handleStatusChange(lastStatus, null);
-}
-
-function stopAutoSync() {
-  stopRewardsListener();
-  if (finalizeTimer) { clearTimeout(finalizeTimer); finalizeTimer = null; }
-  if (unsubWithdrawals) { unsubWithdrawals(); unsubWithdrawals = null; }
-}
-
-// ============================================================
-// 🎨 UI RENDER
-// ============================================================
-function updateUI() {
-  const status = getCampaignStatus();
-  const dOpt = { day: "numeric", month: "short", timeZone: "Asia/Kolkata" };
-  const startStr = CAMPAIGN.startDate.toLocaleDateString("en-IN", dOpt);
-  const endStr = CAMPAIGN.endDate.toLocaleDateString("en-IN", dOpt);
-  // 🆕 withdraw असल में अगले दिन 00:00 से खुलता है
-  const unlockStr = new Date(CAMPAIGN.endDate.getTime() + 1).toLocaleDateString("en-IN", dOpt);
-  if (el.campaignDates) el.campaignDates.textContent = `${startStr} – ${endStr}`;
-
-  const totalDays = Math.max(1, Math.round((CAMPAIGN.endDate - CAMPAIGN.startDate) / 86400000));
-  if (el.campaignDuration) el.campaignDuration.textContent = `${totalDays} Days Only`;
-
-  const badges = {
-    UPCOMING: { cls: "upcoming", txt: "⏳ Upcoming" },
-    ACTIVE:   { cls: "active",   txt: "🔥 ACTIVE" },
-    ENDED:    { cls: "ended",    txt: "🏁 ENDED" }
-  };
-  if (el.campaignStatusBadge) el.campaignStatusBadge.innerHTML = `<span class="campaign-status-badge ${badges[status].cls}">${badges[status].txt}</span>`;
-
-  const { totalEarned, paidAmount, withdrawable, counts, breakdown } = calculatedRewards;
-  const totalIds = Object.values(counts || {}).reduce((a, b) => a + Number(b || 0), 0);
-
-  if (el.walletAmount) el.walletAmount.textContent = fmt(withdrawable);
-  if (el.statEligibleIds) el.statEligibleIds.textContent = totalIds;
-  if (el.statEligibleReward) el.statEligibleReward.textContent = `$${fmt(totalEarned)}`;
-  if (el.statPaid) el.statPaid.textContent = `$${fmt(paidAmount)}`;
-  if (el.statWithdrawable) el.statWithdrawable.textContent = `$${fmt(withdrawable)}`;
-  if (el.statRewardNote) el.statRewardNote.textContent = `${totalIds} eligible purchase${totalIds === 1 ? "" : "s"}`;
-  if (el.statWithdrawNote) el.statWithdrawNote.textContent = status === "ENDED" ? "Available to withdraw" : `Locked until ${unlockStr}`;
-
-  CAMPAIGN.tiers.forEach(t => {
-    const cEl = $(`bdCount${t.key}`), rEl = $(`bdReward${t.key}`);
-    if (cEl) cEl.textContent = (counts || {})[t.key] || 0;
-    if (rEl) rEl.textContent = ((breakdown || {})[t.key] || 0).toLocaleString();
-  });
-
-  updateWithdrawalUI(withdrawable, status);
-}
-
-function updateWithdrawalUI(withdrawable, status) {
-  const ws = String(calculatedRewards.currentStatus || "available").toLowerCase();
-  const cw = calculatedRewards.currentWithdrawal;
-  const blocked = ws === "pending" || ws === "approved";
-  const ended = status === "ENDED";
-  const canWithdraw = ended && rewardsReady && withdrawable >= MIN_WITHDRAW && !blocked;
-
-  injectWithdrawalInput();
-
-  if (el.withdrawAmount) el.withdrawAmount.textContent = `$${fmt(withdrawable)} USDT`;
-  if (el.withdrawalInfoBox) el.withdrawalInfoBox.classList.add("visible");
-
-  if (el.withdrawalInfoText) {
-    let txt;
-    if (status === "UPCOMING") txt = "⏳ Offer has not started yet.";
-    else if (status === "ACTIVE") txt = "🔒 Withdrawals are locked until offer ends.";
-    else if (ws === "pending") txt = "⏳ Your withdrawal is pending approval.";
-    else if (ws === "approved") txt = "✅ Your withdrawal is approved and being processed.";
-    else if (!rewardsReady) txt = "⏳ Calculating your final rewards...";
-    else if (canWithdraw) txt = "🔓 Offer ended! You can withdraw your balance now.";
-    else if (calculatedRewards.paidAmount > 0) txt = "✅ All your rewards have been paid.";
-    else txt = "No reward available to withdraw.";
-    el.withdrawalInfoText.textContent = txt;
-  }
-
-  if (el.withdrawalStatus) {
-    const msgs = {
-      pending:  "⏳ Your withdrawal request is pending admin approval.",
-      approved: "✅ Your withdrawal has been approved and is being processed.",
-      paid:     "✅ Payment has been sent to your wallet.",
-      rejected: "❌ Your last withdrawal request was rejected." + (cw && cw.rejectReason ? ` Reason: ${cw.rejectReason}` : "")
-    };
-    if (msgs[ws]) {
-      el.withdrawalStatus.className = `withdrawal-status visible ${ws}`;
-      el.withdrawalStatus.textContent = msgs[ws];
-    } else {
-      el.withdrawalStatus.className = "withdrawal-status";
-      el.withdrawalStatus.textContent = "";
+function balances() {
+    let paid = 0, pending = 0, latest = null, open = null;
+    for (const [id, w] of Object.entries(withdrawalsData)) {
+        if (!w) continue;
+        const s = String(w.status || "pending").toLowerCase();
+        const a = num(w.amount);
+        if (s === "paid") paid += a;
+        else if (s === "pending" || s === "approved") { pending += a; open = open || { id, ...w }; }
+        if (!latest || num(w.requestedAt) > num(latest.requestedAt)) latest = { id, ...w };
     }
-  }
-
-  if (el.withdrawalDetails) {
-    if (ws === "paid" && cw) {
-      el.withdrawalDetails.classList.add("visible");
-      if (el.detailAmount) el.detailAmount.textContent = `$${fmt(cw.amount)} USDT`;
-      if (el.detailWallet) el.detailWallet.textContent = cw.walletAddress || "---";
-      if (el.detailPaidDate) el.detailPaidDate.textContent = cw.paidAt ? new Date(cw.paidAt).toLocaleString() : "---";
-      if (el.detailTxHash) el.detailTxHash.textContent = cw.txHash || "---";
-    } else {
-      el.withdrawalDetails.classList.remove("visible");
-    }
-  }
-
-  if (el.withdrawBtn) {
-    if (canWithdraw) {
-      el.withdrawBtn.disabled = false;
-      el.withdrawBtn.className = "btn-withdraw";
-      el.withdrawBtn.innerHTML = calculatedRewards.paidAmount > 0
-        ? `<i class="bi bi-arrow-up-right me-2"></i>Withdraw New Rewards`
-        : `<i class="bi bi-arrow-up-right me-2"></i>Withdraw Offer Reward`;
-    } else {
-      el.withdrawBtn.disabled = true;
-      el.withdrawBtn.className = "btn-withdraw withdrawal-locked";
-      if (ws === "pending") el.withdrawBtn.innerHTML = `<i class="bi bi-clock me-2"></i>Pending Approval`;
-      else if (ws === "approved") el.withdrawBtn.innerHTML = `<i class="bi bi-check-circle me-2"></i>Approved`;
-      else if (!ended) el.withdrawBtn.innerHTML = `🔒 Locked Until Offer Ends`;
-      else if (!rewardsReady) el.withdrawBtn.innerHTML = `<i class="bi bi-hourglass-split me-2"></i>Calculating...`;
-      else if (calculatedRewards.paidAmount > 0) el.withdrawBtn.innerHTML = `<i class="bi bi-check-circle-fill me-2"></i>Paid ✓`;
-      else el.withdrawBtn.innerHTML = `Nothing to Withdraw`;
-    }
-  }
-
-  if (el.walletFormGroup) el.walletFormGroup.style.display = canWithdraw ? "block" : "none";
-  if (withdrawalAmountInput) {
-    const wrap = withdrawalAmountInput.closest(".form-group");
-    if (wrap) wrap.style.display = canWithdraw ? "block" : "none";
-    withdrawalAmountInput.max = withdrawable;
-    if (canWithdraw && !amountPrefilled && !withdrawalAmountInput.value) {
-      withdrawalAmountInput.value = withdrawable.toFixed(2);
-      amountPrefilled = true;
-    }
-  }
+    return { paid: round2(paid), pending: round2(pending), withdrawable: Math.max(0, round2(earned.total - paid - pending)), latest, open };
 }
 
-// ============================================================
-// 🏦 WITHDRAW FLOW
-// ============================================================
-function validateWallet() {
-  const val = el.walletAddressInput?.value.trim() || "";
-  const msg = el.walletValidationMsg;
-  if (!msg) return false;
-  if (!val) {
-    el.walletAddressInput.className = "form-control-custom";
-    msg.className = "wallet-validation-msg"; msg.textContent = "";
-    return false;
-  }
-  if (validateBEP20Wallet(val)) {
-    el.walletAddressInput.className = "form-control-custom valid";
-    msg.className = "wallet-validation-msg valid"; msg.textContent = "✅ Valid BEP-20 wallet";
-    return true;
-  }
-  el.walletAddressInput.className = "form-control-custom error";
-  msg.className = "wallet-validation-msg error"; msg.textContent = "❌ Invalid BEP-20 wallet";
-  return false;
+function listenWithdrawals() {
+    unsubs.push(onValue(ref(db, `${P}/user_withdrawals/${uid}`), (snap) => {
+        withdrawalsData = snap.val() || {};
+        renderOffer();
+    }, (err) => console.error("Withdrawal listener error:", err)));
 }
 
-function handleWithdrawClick() {
-  if (getCampaignStatus() !== "ENDED") { showToast("Withdrawals unlock after offer ends.", "warning"); return; }
-  if (!rewardsReady) { showToast("Calculating your final rewards, please wait a moment.", "info"); return; }
-
-  const avail = calculatedRewards.withdrawable;
-  if (avail < MIN_WITHDRAW) { showToast("Nothing to withdraw.", "warning"); return; }
-  if (!validateWallet()) { showToast("Enter a valid BEP-20 wallet address.", "error"); return; }
-
-  const amountVal = round2(parseFloat(withdrawalAmountInput?.value || 0));
-  if (!amountVal || amountVal < MIN_WITHDRAW) { showToast(`Minimum withdrawal is $${MIN_WITHDRAW}.`, "error"); return; }
-  if (amountVal > avail + 1e-9) { showToast("Amount exceeds available balance.", "error"); return; }
-
-  if (el.confirmAmount) el.confirmAmount.textContent = `$${fmt(amountVal)} USDT`;
-  if (el.confirmWallet) el.confirmWallet.textContent = el.walletAddressInput.value.trim();
-  el.confirmationModal?.classList.add("visible");
+function openConfirm() {
+    if (me.isBanned) return showToast("Your account is blocked. Please contact support.", "error");
+    if (campaignStatus() !== "ENDED") return showToast("Withdrawals open after the offer ends.", "error");
+    if (!C.withdrawOpen) return showToast("Offer withdrawals are not open yet.", "error");
+    if (!rewardsReady) return showToast("Calculating your rewards, please wait.", "error");
+    const b = balances();
+    if (b.open) return showToast("You already have a request in progress.", "error");
+    const addr = $("offerAddress").value.trim();
+    const amt = round2(parseFloat($("offerAmount").value || 0));
+    const min = num(C.minWithdraw) || 1;
+    if (!amt || amt < min) return showToast(`Minimum withdrawal is $${min}.`, "error");
+    if (amt > b.withdrawable + 1e-9) return showToast("Amount is more than your available reward.", "error");
+    if (!isAddr(addr)) return showToast("Enter a valid BEP-20 address (0x + 40 characters).", "error");
+    $("cfAmount").textContent = `$${fmt(amt)} USDT`;
+    $("cfAddress").textContent = addr;
+    $("offerConfirm").classList.add("active");
 }
 
 async function submitWithdrawal() {
-  if (isProcessingWithdrawal) return;
-  isProcessingWithdrawal = true;
-  const origHTML = '<i class="bi bi-check-circle me-1"></i>Confirm Withdrawal';
-  if (el.confirmSubmit) { el.confirmSubmit.disabled = true; el.confirmSubmit.innerHTML = `<span class="spinner-border spinner-border-sm me-2"></span>Processing...`; }
-
-  const lockRef = ref(db, `${P}/rewards/${currentUserId}`);
-
-  try {
-    if (getCampaignStatus() !== "ENDED") { showToast("Offer has not ended yet.", "warning"); return; }
-    if (!rewardsReady) { showToast("Calculating your final rewards, please wait.", "info"); return; }
-
-    const addr = el.walletAddressInput?.value.trim() || "";
-    if (!validateBEP20Wallet(addr)) { showToast("Invalid wallet.", "error"); return; }
-
-    const amountVal = round2(parseFloat(withdrawalAmountInput?.value || 0));
-    const avail = calculatedRewards.withdrawable;
-    if (!amountVal || amountVal < MIN_WITHDRAW || amountVal > avail + 1e-9) { showToast("Invalid amount.", "error"); return; }
-
-    const withdrawalId = generateId("dw");
-    const txId = generateId("tx");
-    const timestamp = Date.now() + serverOffset;
-
-    const lockResult = await runTransaction(lockRef, (current) => {
-      if (current && (current.status === "pending" || current.status === "approved")) {
-        // 🆕 अधूरा (orphan) lock: lock बना पर withdrawal कभी नहीं बनी (ब्राउज़र बीच में बंद हुआ) तो यूज़र को अटकने न दो
-        const orphan = current.status === "pending" && (!current.withdrawalId || !withdrawalsData[current.withdrawalId]);
-        if (!orphan) return;
-      }
-      return {
-        ...(current || {}),
-        status: "pending", walletAddress: addr, withdrawalId, transactionId: txId,
-        requestedAmount: amountVal, requestedAt: timestamp, updatedAt: timestamp
-      };
-    });
-    if (!lockResult.committed) { showToast("A withdrawal is already pending.", "warning"); return; }
-
-    const date = new Date(timestamp).toISOString().split("T")[0];
-    const username = currentUserData?.username || currentUserData?.name || currentUserId;
-
-    const adminData = {
-      campaignName: CAMPAIGN.name, campaignId: P, type: "bumper_offer_withdrawal",
-      asset: "USDT", network: "BEP-20 / BNB Smart Chain",
-      amount: amountVal, status: "pending",
-      userId: currentUserId, username,
-      email: currentUserData?.email || null,
-      referralCode: currentUserData?._refCode || null,
-      walletAddress: addr, requestedAt: timestamp,
-      withdrawalId, transactionId: txId,
-      earnedAtRequest: calculatedRewards.totalEarned,
-      paidBeforeRequest: calculatedRewards.paidAmount
-    };
-    const userWithdrawal = {
-      withdrawalId, transactionId: txId, amount: amountVal, status: "pending",
-      walletAddress: addr, requestedAt: timestamp, paidAt: null, txHash: null, rejectReason: null
-    };
-    const userTx = {
-      type: "bumper_offer_withdrawal", subtype: `${CAMPAIGN.name} Withdrawal`,
-      amount: amountVal, currency: "USDT", network: "BEP-20 / BNB Smart Chain",
-      status: "pending", walletAddress: addr, withdrawalId, timestamp, date,
-      description: `${CAMPAIGN.name} Withdrawal of $${amountVal} USDT (BEP-20)`, txId, txHash: null
-    };
-
+    if (busy) return;
+    busy = true;
+    const btn = $("cfSubmit");
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Submitting...';
+    const lockRef = ref(db, `${P}/rewards/${uid}`);
     try {
-      await update(ref(db), {
-        [`${P}/withdrawals/${withdrawalId}`]: adminData,
-        [`${P}/user_withdrawals/${currentUserId}/${withdrawalId}`]: userWithdrawal,
-        [`users/${currentUserId}/offer_transactions/${txId}`]: userTx,
-        [`${P}/transactions/${txId}`]: { ...userTx, userId: currentUserId }
-      });
-    } catch (writeErr) {
-      await update(lockRef, { status: "failed", updatedAt: Date.now() }).catch(() => {});
-      throw writeErr;
-    }
+        const addr = $("offerAddress").value.trim();
+        const amt = round2(parseFloat($("offerAmount").value || 0));
+        const b = balances();
+        if (campaignStatus() !== "ENDED" || !C.withdrawOpen || !isAddr(addr) || !amt || amt > b.withdrawable + 1e-9 || b.open) {
+            showToast("Request not allowed. Please refresh and try again.", "error");
+            return;
+        }
+        const withdrawalId = genId("dw");
+        const txId = genId("tx");
+        const ts = now();
 
-    showToast("✅ Withdrawal request submitted. Awaiting admin approval.", "success");
-    el.confirmationModal?.classList.remove("visible");
-    if (el.walletAddressInput) el.walletAddressInput.value = "";
-    if (withdrawalAmountInput) withdrawalAmountInput.value = "";
-    amountPrefilled = false;
-  } catch (err) {
-    console.error(err);
-    showToast("❌ " + (err.message || "Withdrawal failed."), "error");
-  } finally {
-    isProcessingWithdrawal = false;
-    if (el.confirmSubmit) { el.confirmSubmit.disabled = false; el.confirmSubmit.innerHTML = origHTML; }
-  }
+        const lock = await runTransaction(lockRef, (cur) => {
+            if (cur && (cur.status === "pending" || cur.status === "approved")) {
+                // Block only if that request is really still open
+                const w = cur.withdrawalId ? withdrawalsData[cur.withdrawalId] : null;
+                const ws = w ? String(w.status || "pending").toLowerCase() : null;
+                const stillOpen = w && (ws === "pending" || ws === "approved");
+                if (stillOpen) return;
+            }
+            return { ...(cur || {}), status: "pending", walletAddress: addr, withdrawalId, transactionId: txId, requestedAmount: amt, requestedAt: ts, updatedAt: ts };
+        });
+        if (!lock.committed) { showToast("A withdrawal is already in progress.", "error"); return; }
+
+        const date = new Date(ts).toISOString().split("T")[0];
+        const userTx = {
+            type: "bumper_offer_withdrawal", subtype: `${C.name} Withdrawal`, amount: amt, currency: "USDT",
+            network: "BEP-20 / BNB Smart Chain", status: "pending", walletAddress: addr, withdrawalId, timestamp: ts, date,
+            description: `${C.name} Withdrawal of $${amt} USDT (BEP-20)`, txId, txHash: null
+        };
+        try {
+            await update(ref(db), {
+                [`${P}/withdrawals/${withdrawalId}`]: {
+                    campaignName: C.name, campaignId: P, type: "bumper_offer_withdrawal", asset: "USDT", network: "BEP-20 / BNB Smart Chain",
+                    amount: amt, status: "pending", userId: uid, username: me.username || me.name || uid, email: me.email || null,
+                    referralCode: me.refCode || null, walletAddress: addr, requestedAt: ts, withdrawalId, transactionId: txId,
+                    earnedAtRequest: earned.total, paidBeforeRequest: b.paid
+                },
+                [`${P}/user_withdrawals/${uid}/${withdrawalId}`]: {
+                    withdrawalId, transactionId: txId, amount: amt, status: "pending", walletAddress: addr, requestedAt: ts, paidAt: null, txHash: null, rejectReason: null
+                },
+                [`users/${uid}/offer_transactions/${txId}`]: userTx,
+                [`${P}/transactions/${txId}`]: { ...userTx, userId: uid }
+            });
+        } catch (writeErr) {
+            await update(lockRef, { status: "failed", updatedAt: Date.now() }).catch(() => {});
+            throw writeErr;
+        }
+        $("offerConfirm").classList.remove("active");
+        $("offerAmount").value = "";
+        showToast("Withdrawal request submitted. Awaiting admin approval.");
+    } catch (err) {
+        console.error(err);
+        showToast("Withdrawal failed. Please try again.", "error");
+    } finally {
+        busy = false;
+        btn.disabled = false;
+        btn.innerHTML = '<i class="bi bi-check-circle"></i> Confirm';
+    }
 }
 
 // ============================================================
-// 🖱️ EVENTS & BOOT
+// Render — offer page
 // ============================================================
-async function copyReferralLink() {
-  const link = el.referralLinkDisplay?.textContent || "";
-  if (!link || link === "Loading...") { showToast("Wait...", "warning"); return; }
-  try {
-    await navigator.clipboard.writeText(link);
-    showToast("✅ Referral link copied!", "success");
-    if (el.copyReferralBtn) {
-      el.copyReferralBtn.classList.add("copied");
-      el.copyReferralBtn.innerHTML = `<i class="bi bi-check-circle me-1"></i>Copied!`;
-      setTimeout(() => { el.copyReferralBtn.classList.remove("copied"); el.copyReferralBtn.innerHTML = `<i class="bi bi-clipboard me-1"></i>Copy`; }, 3000);
+function buildOfferShell() {
+    const link = `${DOMAIN}/register.html?ref=${encodeURIComponent(me.refCode)}`;
+    $("offerRoot").innerHTML = `
+    <section class="of-hero card-glass">
+        <div class="of-hero-main">
+            <span class="of-status" id="ofStatus"></span>
+            <h2>${esc(C.name)}</h2>
+            <p class="text-muted">Earn a fixed USDT reward for every package your <b>direct referrals</b> buy between <b>${esc(fDate(START))}</b> and <b>${esc(fDate(END))}</b> (India time).</p>
+            <div class="of-count" id="ofCount" aria-live="polite">
+                <div><b id="cdD">00</b><span>Days</span></div><div><b id="cdH">00</b><span>Hours</span></div>
+                <div><b id="cdM">00</b><span>Min</span></div><div><b id="cdS">00</b><span>Sec</span></div>
+            </div>
+            <div class="of-count-label" id="ofCountLabel"></div>
+        </div>
+        <div class="of-reward">
+            <span>Your offer reward</span>
+            <strong id="ofEarned">$0.00</strong>
+            <small id="ofEarnedNote">Calculating...</small>
+            <button type="button" class="btn-outline-custom" id="offerRefreshBtn"><i class="bi bi-arrow-clockwise"></i> Refresh</button>
+        </div>
+    </section>
+
+    <section class="of-stats">
+        <div class="of-stat"><span>Eligible purchases</span><b id="stIds">0</b></div>
+        <div class="of-stat"><span>Paid to you</span><b id="stPaid">$0.00</b></div>
+        <div class="of-stat"><span>In process</span><b id="stPending">$0.00</b></div>
+        <div class="of-stat"><span>Available</span><b id="stAvail">$0.00</b></div>
+    </section>
+
+    <section class="of-grid">
+        <div class="of-col">
+            <div class="card-glass">
+                <div class="section-head"><h2><i class="bi bi-trophy"></i>Reward per package</h2></div>
+                <div class="of-tiers">
+                    <div class="of-tier head"><span>Package bought</span><span>Reward</span><span>You got</span></div>
+                    ${C.tiers.map((t) => `<div class="of-tier"><span>${esc(t.label)}</span><b>$${t.reward}</b><span id="bd${esc(t.key)}">0 × = $0</span></div>`).join("")}
+                </div>
+            </div>
+            <div class="card-glass">
+                <div class="section-head"><h2><i class="bi bi-link-45deg"></i>Your referral link</h2></div>
+                <div class="of-link"><code>${esc(link)}</code><button type="button" class="copy-btn" id="ofCopyLink"><i class="bi bi-clipboard"></i> Copy</button></div>
+                <p class="form-hint">Only <b>direct</b> referrals count. Refunded or cancelled packages do not count.</p>
+            </div>
+            <div class="card-glass">
+                <div class="section-head"><h2><i class="bi bi-list-check"></i>Eligible purchases</h2></div>
+                <div id="ofPurchases"></div>
+            </div>
+        </div>
+
+        <div class="of-col">
+            <div class="card-glass">
+                <div class="section-head"><h2><i class="bi bi-cash-coin"></i>Withdraw reward</h2></div>
+                <div class="of-info" id="ofInfo"></div>
+                <div id="ofForm" hidden>
+                    <label class="form-label" for="offerAmount">Amount (USDT)</label>
+                    <div class="amount-wrap">
+                        <input type="number" id="offerAmount" class="form-control-custom" step="0.01" min="${num(C.minWithdraw) || 1}" inputmode="decimal" placeholder="0.00">
+                        <button type="button" class="max-btn" id="offerMax">MAX</button>
+                    </div>
+                    <label class="form-label" for="offerAddress" style="margin-top:14px">BEP-20 wallet address</label>
+                    <input type="text" id="offerAddress" class="form-control-custom mono" placeholder="0x..." autocomplete="off" spellcheck="false" maxlength="42">
+                    <span class="form-hint">USDT on BNB Smart Chain (BEP-20). Check the address carefully.</span>
+                    <button type="button" class="btn-primary-custom of-btn" id="offerWithdrawBtn"><i class="bi bi-arrow-up-right"></i> Request Withdrawal</button>
+                </div>
+            </div>
+            <div class="card-glass">
+                <div class="section-head"><h2><i class="bi bi-clock-history"></i>My offer withdrawals</h2></div>
+                <div id="ofHistory"></div>
+            </div>
+        </div>
+    </section>`;
+
+    $("offerRefreshBtn").addEventListener("click", () => refreshRewards(true));
+    $("ofCopyLink").addEventListener("click", () => copyText(link, "Referral link"));
+    $("offerWithdrawBtn").addEventListener("click", openConfirm);
+    $("offerMax").addEventListener("click", () => { $("offerAmount").value = balances().withdrawable.toFixed(2); });
+    if (me.savedAddress && isAddr(me.savedAddress)) $("offerAddress").value = me.savedAddress;
+}
+
+function historyHtml(list) {
+    if (!list.length) return '<div class="empty"><i class="bi bi-inbox"></i>No withdrawals yet</div>';
+    return list.map((w) => {
+        const s = String(w.status || "pending").toLowerCase();
+        const tx = w.txHash ? `<a href="https://bscscan.com/tx/${encodeURIComponent(w.txHash)}" target="_blank" rel="noopener noreferrer">View payment</a>` : "";
+        const reason = s === "rejected" && w.rejectReason ? `<div class="h-reason">Reason: ${esc(w.rejectReason)}</div>` : "";
+        return `<div class="h-item">
+            <div class="h-main"><b>$${fmt(w.amount)} USDT</b>${w.campaignName ? `<small>${esc(w.campaignName)}</small>` : ""}<div class="h-date">${esc(fDateTime(num(w.requestedAt)))}</div>${reason}</div>
+            <div class="h-side"><span class="h-st ${esc(s)}">${esc(s)}</span>${tx}</div>
+        </div>`;
+    }).join("");
+}
+
+function renderOffer() {
+    if (!C || !$("ofEarned")) return;
+    const status = campaignStatus();
+    const b = balances();
+    const ids = Object.values(earned.counts || {}).reduce((a, x) => a + num(x), 0);
+
+    const badge = { UPCOMING: ["upcoming", "Starts soon"], ACTIVE: ["active", "Offer live"], ENDED: ["ended", "Offer ended"] }[status];
+    $("ofStatus").className = "of-status " + badge[0];
+    $("ofStatus").textContent = badge[1];
+    $("ofEarned").textContent = rewardsReady ? `$${fmt(earned.total)}` : "…";
+    $("ofEarnedNote").textContent = rewardsReady ? `${ids} eligible purchase${ids === 1 ? "" : "s"}` : "Calculating...";
+    $("stIds").textContent = ids;
+    $("stPaid").textContent = `$${fmt(b.paid)}`;
+    $("stPending").textContent = `$${fmt(b.pending)}`;
+    $("stAvail").textContent = `$${fmt(b.withdrawable)}`;
+    C.tiers.forEach((t) => {
+        const el = $("bd" + t.key);
+        if (el) el.textContent = `${num((earned.counts || {})[t.key])} × = $${fmt((earned.breakdown || {})[t.key])}`;
+    });
+
+    $("ofPurchases").innerHTML = earned.purchases && earned.purchases.length
+        ? earned.purchases.map((p) => `<div class="p-item"><div><b>${esc(p.buyerName || p.buyerUid.slice(0, 10))}</b><small>${esc(fDateTime(p.time))}</small></div><div class="p-amt">$${fmt(p.amt)}<span>+$${p.tier.reward}</span></div></div>`).join("")
+        : '<div class="empty"><i class="bi bi-people"></i>No eligible purchases yet</div>';
+
+    const hist = Object.entries(withdrawalsData).map(([id, w]) => ({ id, ...(w || {}) })).sort((a, b2) => num(b2.requestedAt) - num(a.requestedAt));
+    $("ofHistory").innerHTML = historyHtml(hist);
+
+    // Withdraw panel
+    const min = num(C.minWithdraw) || 1;
+    let info, canForm = false;
+    if (me.isBanned) info = ["error", "Your account is blocked. Please contact support."];
+    else if (status === "UPCOMING") info = ["muted", "The offer has not started yet."];
+    else if (status === "ACTIVE") info = ["muted", `Withdrawals open after the offer ends (${fDate(END)}).`];
+    else if (!C.withdrawOpen) info = ["muted", "Offer withdrawals are not open yet. Please check back later."];
+    else if (!rewardsReady) info = ["muted", "Calculating your final reward..."];
+    else if (b.open) info = ["warn", `Your request of $${fmt(b.open.amount)} is ${String(b.open.status || "pending").toLowerCase()}. Please wait for the admin.`];
+    else if (b.withdrawable >= min) { info = ["ok", `You can withdraw up to $${fmt(b.withdrawable)} USDT.`]; canForm = true; }
+    else if (b.paid > 0) info = ["ok", "All your offer rewards have been paid."];
+    else info = ["muted", "No reward available to withdraw."];
+    $("ofInfo").className = "of-info " + info[0];
+    $("ofInfo").textContent = info[1];
+    $("ofForm").hidden = !canForm;
+}
+
+function tickCountdown() {
+    if (!C || !$("cdD")) return;
+    const status = campaignStatus();
+    if (status !== lastStatus) {
+        const prev = lastStatus;
+        lastStatus = status;
+        if (prev !== null) { rewardsReady = status !== "ENDED"; refreshRewards(true); }
+        renderOffer();
     }
-  } catch { showToast("Copy failed — please copy manually.", "error"); }
+    const t = now();
+    const target = status === "UPCOMING" ? START : END;
+    const diff = Math.max(0, target - t);
+    $("ofCount").hidden = status === "ENDED";
+    $("ofCountLabel").textContent = status === "UPCOMING" ? "until the offer starts" : status === "ACTIVE" ? "left in the offer" : `Ended on ${fDate(END)}`;
+    const p = (n) => String(n).padStart(2, "0");
+    $("cdD").textContent = p(Math.floor(diff / 86400000));
+    $("cdH").textContent = p(Math.floor((diff % 86400000) / 3600000));
+    $("cdM").textContent = p(Math.floor((diff % 3600000) / 60000));
+    $("cdS").textContent = p(Math.floor((diff % 60000) / 1000));
 }
 
-async function handleLogout() {
-  try {
-    stopAutoSync();
-    await signOut(auth);
-    window.location.href = "login.html";
-  } catch { showToast("Logout error", "error"); }
+// ============================================================
+// Render — Coming Soon (no active offer) + past history
+// ============================================================
+async function renderComingSoon() {
+    $("offerRoot").innerHTML = `
+    <section class="of-soon card-glass">
+        <div class="soon-ico">🎁</div>
+        <span class="soon-eyebrow">A new offer is on the way</span>
+        <h2>Offer Coming Soon</h2>
+        <p class="text-muted">Thank you for being part of the RND Staking community. Our next offer is being prepared — stay connected for updates.</p>
+        <div class="soon-actions"><a href="dashboard.html" class="btn-primary-custom"><i class="bi bi-grid-1x2"></i> Go to Dashboard</a><a href="referrals.html" class="btn-outline-custom"><i class="bi bi-people"></i> My Referrals</a></div>
+    </section>
+    <section class="card-glass" id="pastBox" hidden>
+        <div class="section-head"><h2><i class="bi bi-clock-history"></i>My past offer withdrawals</h2></div>
+        <div id="pastHistory"></div>
+    </section>`;
+    try {
+        const snaps = await Promise.all(CAMPAIGNS.map((c) => get(ref(db, `${c.id}/user_withdrawals/${uid}`)).catch(() => null)));
+        const all = [];
+        snaps.forEach((s, i) => {
+            const v = (s && s.val()) || {};
+            Object.entries(v).forEach(([id, w]) => all.push({ id, campaignName: CAMPAIGNS[i].name, ...(w || {}) }));
+        });
+        if (all.length) {
+            all.sort((a, b) => num(b.requestedAt) - num(a.requestedAt));
+            $("pastHistory").innerHTML = historyHtml(all);
+            $("pastBox").hidden = false;
+        }
+    } catch (e) { console.warn("History load skipped:", e); }
 }
 
-function setupListeners() {
-  el.copyReferralBtn?.addEventListener("click", copyReferralLink);
-  el.logoutBtn?.addEventListener("click", handleLogout);
-  el.withdrawBtn?.addEventListener("click", handleWithdrawClick);
-  el.walletAddressInput?.addEventListener("input", validateWallet);
-  el.popupCloseBtn?.addEventListener("click", () => el.daysPopup?.classList.remove("visible"));
-  el.daysPopup?.addEventListener("click", (e) => { if (e.target === el.daysPopup) el.daysPopup.classList.remove("visible"); });
-  el.confirmCancel?.addEventListener("click", () => el.confirmationModal?.classList.remove("visible"));
-  el.confirmationModal?.addEventListener("click", (e) => { if (e.target === el.confirmationModal) el.confirmationModal.classList.remove("visible"); });
-  el.confirmSubmit?.addEventListener("click", submitWithdrawal);
-  // 🆕 visibilitychange sync हटाया: live listener पहले से डेटा ताज़ा रखता है
-}
-
-const AUTH_TIMEOUT_MS = 10000;
-let authResolved = false;
-const authTimeoutHandle = setTimeout(() => {
-  if (!authResolved) {
-    el.loadingOverlay?.classList.add("hidden");
-    if (!auth.currentUser) window.location.href = "login.html";
-  }
-}, AUTH_TIMEOUT_MS);
-
+// ============================================================
+// Init
+// ============================================================
+let booted = false;
 onAuthStateChanged(auth, async (user) => {
-  authResolved = true;
-  clearTimeout(authTimeoutHandle);
+    if (!user) { window.location.replace("login.html"); return; }
+    if (booted) return;
+    booted = true;
+    uid = user.uid;
+    try {
+        await loadMe();
+        if (me.isBanned) {
+            showToast("Your account is blocked. Please contact support.", "error");
+            try { await signOut(auth); } catch (_) {}
+            setTimeout(() => window.location.replace("login.html"), 1500);
+            return;
+        }
+        if (!C) { await renderComingSoon(); return; }
 
-  if (!user) { window.location.href = "login.html"; return; }
-  if (booted) return;
-  booted = true;
-  currentUserId = user.uid;
-
-  try {
-    await initServerTime();
-    renderRewardsTable();
-    setupListeners();
-    await loadProfile(user.uid);
-    startAutoSync(user.uid);   // पहले कैशे + withdrawals listener
-    startCountdown();          // status के हिसाब से live listener / final fetch यहीं से शुरू
-  } catch (e) {
-    console.error(e);
-    showToast("Failed to load data. Please refresh.", "error");
-  } finally {
-    el.loadingOverlay?.classList.add("hidden");
-  }
+        await initServerTime();
+        lastStatus = campaignStatus();
+        buildOfferShell();
+        const c = campaignStatus() === "ENDED" ? readCache() : null;
+        if (c) { earned = c.earned; rewardsReady = true; }
+        listenWithdrawals();
+        tickCountdown();
+        renderOffer();
+        timers.push(setInterval(tickCountdown, 1000));
+        refreshRewards(false);
+        timers.push(setInterval(() => {
+            if (!document.hidden && campaignStatus() === "ACTIVE") refreshRewards(true);
+        }, AUTO_REFRESH_MS));
+    } catch (e) {
+        console.error(e);
+        $("offerRoot").innerHTML = `<div class="card-glass state-box"><i class="bi bi-wifi-off"></i><h4>Could not load the offer</h4><p class="text-muted">Please check your internet connection.</p><button type="button" class="btn-primary-custom" onclick="location.reload()"><i class="bi bi-arrow-clockwise"></i> Retry</button></div>`;
+    }
 });
 
-window.addEventListener("beforeunload", () => {
-  stopAutoSync();
-  if (countdownInterval) clearInterval(countdownInterval);
+// ============================================================
+// App shell + dialog
+// ============================================================
+(function setupShell() {
+    const panel = $("sidebarPanel"), overlay = $("sidebarOverlay"), toggle = $("sidebarToggle");
+    const open = () => { panel?.classList.add("open"); overlay?.classList.add("active"); toggle?.setAttribute("aria-expanded", "true"); document.body.style.overflow = "hidden"; };
+    const close = () => { panel?.classList.remove("open"); overlay?.classList.remove("active"); toggle?.setAttribute("aria-expanded", "false"); document.body.style.overflow = ""; };
+    toggle?.addEventListener("click", open);
+    $("bottomMenuBtn")?.addEventListener("click", open);
+    $("sidebarClose")?.addEventListener("click", close);
+    overlay?.addEventListener("click", close);
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") { close(); $("offerConfirm")?.classList.remove("active"); } });
+    window.addEventListener("resize", () => { if (window.innerWidth > 991) close(); });
+    $("logoutBtnSidebar")?.addEventListener("click", async (e) => {
+        e.preventDefault();
+        try { await signOut(auth); } catch (err) { console.error("Logout error:", err); }
+        window.location.replace("login.html");
+    });
+    $("cfCancel")?.addEventListener("click", () => $("offerConfirm").classList.remove("active"));
+    $("cfClose")?.addEventListener("click", () => $("offerConfirm").classList.remove("active"));
+    $("cfSubmit")?.addEventListener("click", submitWithdrawal);
+})();
+
+unsubs.push(onValue(ref(db, ".info/connected"), (snap) => {
+    const el = $("liveIndicator");
+    if (!el) return;
+    const online = snap.val() === true;
+    el.classList.toggle("offline", !online);
+    const t = el.querySelector(".live-text");
+    if (t) t.textContent = online ? "Live" : "Offline";
+}));
+window.addEventListener("pagehide", () => {
+    unsubs.forEach((u) => { try { u(); } catch (_) {} });
+    timers.forEach((t) => clearInterval(t));
 });
