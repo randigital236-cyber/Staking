@@ -1,264 +1,276 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Swap RND — RND Staking</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css">
-    <link rel="stylesheet" href="dashboard.css">
-    <style>
-        body {
-            background: #0a0e1a;
-            color: #e5e7eb;
-            font-family: 'Inter', system-ui, sans-serif;
-            min-height: 100vh;
-            padding: 20px;
-        }
-        .swap-container {
-            max-width: 520px;
-            margin: 40px auto;
-        }
-        .swap-card {
-            background: linear-gradient(145deg, #131824 0%, #0f1420 100%);
-            border: 1px solid rgba(46, 204, 113, 0.15);
-            border-radius: 20px;
-            padding: 32px 28px;
-            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
-        }
-        .swap-header {
-            text-align: center;
-            margin-bottom: 28px;
-        }
-        .swap-header h2 {
-            font-size: 1.6rem;
-            font-weight: 700;
-            margin-bottom: 6px;
-            background: linear-gradient(90deg, #2ecc71, #60a5fa);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-        }
-        .swap-header p {
-            color: #8b95a5;
-            font-size: 0.85rem;
-            margin: 0;
-        }
-        .rnd-balance-box {
-            background: rgba(96, 165, 250, 0.08);
-            border: 1px solid rgba(96, 165, 250, 0.25);
-            border-radius: 14px;
-            padding: 18px 20px;
-            margin-bottom: 22px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }
-        .rnd-balance-box .label {
-            font-size: 0.8rem;
-            color: #8b95a5;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-        }
-        .rnd-balance-box .value {
-            font-size: 1.5rem;
-            font-weight: 700;
-            color: #60a5fa;
-        }
-        .form-label-custom {
-            font-size: 0.8rem;
-            color: #8b95a5;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            margin-bottom: 8px;
-            display: block;
-        }
-        .form-control-custom,
-        .form-select-custom {
-            background: #0a0e1a;
-            border: 1px solid rgba(255, 255, 255, 0.1);
-            border-radius: 12px;
-            color: #e5e7eb;
-            padding: 14px 16px;
-            font-size: 1rem;
-            width: 100%;
-            transition: border-color 0.2s;
-        }
-        /* Dropdown arrow color fix for dark theme */
-        .form-select-custom {
-            appearance: none;
-            background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%238b95a5' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m2 5 6 6 6-6'/%3e%3c/svg%3e");
-            background-repeat: no-repeat;
-            background-position: right 1rem center;
-            background-size: 16px 12px;
-            cursor: pointer;
-        }
-        .form-control-custom:focus,
-        .form-select-custom:focus {
-            outline: none;
-            border-color: #2ecc71;
-            box-shadow: 0 0 0 3px rgba(46, 204, 113, 0.1);
-        }
-        .form-select-custom option {
-            background: #131824;
-            color: #e5e7eb;
-        }
-        .rate-preview {
-            background: rgba(46, 204, 113, 0.06);
-            border: 1px dashed rgba(46, 204, 113, 0.3);
-            border-radius: 12px;
-            padding: 16px;
-            margin: 18px 0;
-        }
-        .rate-row {
-            display: flex;
-            justify-content: space-between;
-            padding: 6px 0;
-            font-size: 0.9rem;
-        }
-        .rate-row.total {
-            border-top: 1px solid rgba(46, 204, 113, 0.2);
-            padding-top: 12px;
-            margin-top: 8px;
-            font-weight: 700;
-            font-size: 1rem;
-        }
-        .rate-row .label { color: #8b95a5; }
-        .rate-row .value { color: #e5e7eb; }
-        .rate-row.total .value { color: #2ecc71; font-size: 1.1rem; }
-        .swap-btn {
-            width: 100%;
-            background: linear-gradient(90deg, #2ecc71, #27ae60);
-            border: none;
-            color: #fff;
-            padding: 16px;
-            border-radius: 12px;
-            font-weight: 700;
-            font-size: 1rem;
-            cursor: pointer;
-            transition: transform 0.15s, opacity 0.15s;
-            margin-top: 10px;
-        }
-        .swap-btn:hover:not(:disabled) { transform: translateY(-2px); }
-        .swap-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-        .back-link {
-            display: inline-block;
-            color: #8b95a5;
-            text-decoration: none;
-            margin-bottom: 20px;
-            font-size: 0.9rem;
-        }
-        .back-link:hover { color: #2ecc71; }
-        .toast-container-custom {
-            position: fixed;
-            top: 20px;
-            right: 20px;
-            z-index: 9999;
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-        }
-        .toast-custom {
-            background: #131824;
-            border-left: 4px solid #2ecc71;
-            padding: 14px 20px;
-            border-radius: 10px;
-            color: #e5e7eb;
-            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            min-width: 260px;
-            animation: slideIn 0.3s ease;
-        }
-        .toast-custom.error { border-left-color: #e74c3c; }
-        @keyframes slideIn {
-            from { transform: translateX(100%); opacity: 0; }
-            to { transform: translateX(0); opacity: 1; }
-        }
-        .loading-overlay {
-            text-align: center;
-            padding: 60px 20px;
-            color: #8b95a5;
-        }
-        .spinner-custom {
-            width: 40px;
-            height: 40px;
-            border: 3px solid rgba(46, 204, 113, 0.2);
-            border-top-color: #2ecc71;
-            border-radius: 50%;
-            animation: spin 0.8s linear infinite;
-            margin: 0 auto 16px;
-        }
-        @keyframes spin { to { transform: rotate(360deg); } }
-        .hidden { display: none !important; }
-    </style>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#060a14">
+  <title>Swap RND - RND Staking</title>
+
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2322c55e'/%3E%3Cpath d='M22 46V18h12c6 0 10 3.6 10 9 0 4-2.2 6.8-5.8 8L45 46h-7.4l-5.6-10H29v10zm7-16h4.6c2.4 0 3.9-1.2 3.9-3.2s-1.5-3.2-3.9-3.2H29z' fill='%23061a10'/%3E%3C/svg%3E">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+
+  <!-- Shared app shell (sidebar, topbar, cards, toasts) -->
+  <link rel="stylesheet" href="dashboard.css?v=20261203">
+
+  <!-- Swap page styles -->
+  <style>
+    [hidden]{display:none!important}
+    .swap-layout{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);gap:20px;align-items:start}
+    .swap-layout>*{min-width:0}
+    .swap-card{padding:24px;border-radius:var(--rnd-radius-lg);background:var(--rnd-surface);border:1px solid var(--rnd-border-2)}
+    .swap-card h2{font-size:1.25rem;font-weight:800;display:flex;align-items:center;gap:10px}
+    .swap-card h2 i{color:var(--rnd-cyan)}
+    .swap-card .lead{color:var(--rnd-muted);font-size:.9rem;margin-top:4px}
+
+    .swap-box{margin-top:18px;padding:16px;border-radius:16px;background:var(--rnd-bg-2);border:1px solid var(--rnd-border-2)}
+    .swap-box.focus-within,.swap-box:focus-within{border-color:rgba(52,211,153,.5)}
+    .swap-box-top{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:.8rem;color:var(--rnd-muted)}
+    .swap-box-top button{border:0;background:var(--rnd-green-soft);color:var(--rnd-mint);font-weight:700;font-size:.72rem;padding:4px 10px;border-radius:99px;cursor:pointer}
+    .swap-box-row{display:flex;align-items:center;gap:12px;margin-top:10px}
+    .swap-input{
+      flex:1;min-width:0;background:transparent;border:0;outline:none;color:#fff;
+      font:800 1.7rem var(--rnd-font-display);font-variant-numeric:tabular-nums;padding:0;
+    }
+    .swap-input::placeholder{color:var(--rnd-dim)}
+    .swap-input::-webkit-outer-spin-button,.swap-input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+    .swap-input[type=number]{-moz-appearance:textfield}
+    .token{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border-radius:99px;font-weight:700;font-size:.88rem;white-space:nowrap;background:var(--soft);color:var(--c);border:1px solid var(--rnd-border-2)}
+    .token .t-dot{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:.7rem;background:var(--c);color:#04140b}
+    .token.rnd{--c:var(--rnd-blue);--soft:var(--rnd-blue-soft)}
+    .token.usdt{--c:var(--rnd-cyan);--soft:var(--rnd-cyan-soft)}
+    .swap-output{flex:1;min-width:0;font:800 1.7rem var(--rnd-font-display);font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .swap-output.muted{color:var(--rnd-dim)}
+    .swap-arrow{display:flex;justify-content:center;margin:-8px 0 -8px;position:relative;z-index:1}
+    .swap-arrow span{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:var(--rnd-surface-2);border:1px solid var(--rnd-border-2);color:var(--rnd-cyan);font-size:1.1rem}
+    .dest-note{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:.8rem;color:var(--rnd-cyan)}
+
+    .swap-error{display:none;margin-top:12px;padding:10px 12px;border-radius:10px;font-size:.84rem;color:var(--rnd-red);background:var(--rnd-red-soft);border:1px solid rgba(248,113,113,.25)}
+    .rate-warning{display:none;margin-top:12px;padding:10px 12px;border-radius:10px;font-size:.82rem;color:var(--rnd-gold);background:var(--rnd-gold-soft);border:1px solid rgba(251,191,36,.25)}
+
+    .detail-rows{margin-top:16px;border-top:1px solid var(--rnd-border);padding-top:8px}
+    .detail-row{display:flex;justify-content:space-between;gap:10px;padding:8px 0;font-size:.88rem;color:var(--rnd-muted)}
+    .detail-row b{color:var(--rnd-text);font-variant-numeric:tabular-nums;text-align:right}
+    .detail-row.total b{color:var(--rnd-mint);font-size:1rem}
+
+    .swap-btn{
+      width:100%;height:54px;margin-top:16px;border:0;border-radius:14px;cursor:pointer;
+      display:inline-flex;align-items:center;justify-content:center;gap:10px;
+      background:linear-gradient(135deg,var(--rnd-mint),var(--rnd-green-2));color:#04140b;font:700 1rem var(--rnd-font);
+      transition:transform .15s,box-shadow .15s,opacity .15s;
+    }
+    .swap-btn:hover:not(:disabled){transform:translateY(-2px);box-shadow:var(--rnd-glow)}
+    .swap-btn:disabled{opacity:.55;cursor:not-allowed}
+
+    .side-wallet{display:flex;align-items:center;gap:14px;padding:16px;border-radius:16px;background:var(--rnd-surface);border:1px solid var(--rnd-border)}
+    .side-wallet+.side-wallet{margin-top:12px}
+    .side-wallet .wallet-icon{flex-shrink:0}
+    .side-wallet .sw-label{font-size:.8rem;color:var(--rnd-muted)}
+    .side-wallet .sw-value{font:800 1.25rem var(--rnd-font-display);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .side-wallet>div:last-child{min-width:0}
+    .info-list{margin:0;padding:0;list-style:none;display:grid;gap:10px;font-size:.86rem;color:var(--rnd-muted)}
+    .info-list li{display:flex;gap:10px}
+    .info-list i{color:var(--rnd-mint);margin-top:2px}
+
+    /* Confirm dialog */
+    .modal-backdrop-x{position:fixed;inset:0;z-index:200;display:none;align-items:center;justify-content:center;padding:16px;background:rgba(2,6,14,.7);backdrop-filter:blur(4px)}
+    .modal-backdrop-x.open{display:flex}
+    .modal-x{width:100%;max-width:420px;padding:24px;border-radius:var(--rnd-radius-lg);background:var(--rnd-surface-2);border:1px solid var(--rnd-border-2);box-shadow:0 30px 60px -20px rgba(0,0,0,.8)}
+    .modal-x h3{font-size:1.2rem;display:flex;align-items:center;gap:10px}
+    .modal-x h3 i{color:var(--rnd-cyan)}
+    .modal-x .lock-note{display:flex;gap:8px;margin-top:12px;font-size:.8rem;color:var(--rnd-dim)}
+    .modal-actions{display:grid;grid-template-columns:1fr 1.4fr;gap:10px;margin-top:18px}
+    .modal-actions .swap-btn{margin-top:0;height:48px}
+
+    @media (max-width:991px){.swap-layout{grid-template-columns:minmax(0,1fr)}}
+    @media (max-width:480px){
+      .swap-card{padding:18px}
+      .swap-input,.swap-output{font-size:1.4rem}
+      .token{padding:6px 10px;font-size:.8rem}
+    }
+  </style>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "firebase/app": "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js",
+      "firebase/auth": "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js",
+      "firebase/database": "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js"
+    }
+  }
+  </script>
 </head>
-<body>
+<body class="app-body">
 
-<div class="toast-container-custom" id="toastContainer"></div>
+<div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
 
-<div class="swap-container">
-    <a href="dashboard.html" class="back-link">
-        <i class="bi bi-arrow-left me-1"></i>Back to Dashboard
-    </a>
+<!-- ====== SIDEBAR (same as dashboard) ====== -->
+<div class="sidebar-overlay" id="sidebarOverlay"></div>
+<aside class="sidebar-panel" id="sidebarPanel" aria-label="Main menu">
+  <div class="sidebar-header">
+    <a class="brand" href="dashboard.html"><span class="brand-mark" aria-hidden="true">R</span><span>RND Staking</span></a>
+    <button class="sidebar-close" id="sidebarClose" type="button" aria-label="Close menu"><i class="bi bi-x-lg"></i></button>
+  </div>
+  <div class="user-profile-sidebar">
+    <div class="avatar" id="sidebarAvatar">U</div>
+    <div class="user-meta">
+      <div class="user-name" id="sidebarName">User</div>
+      <div class="user-id" id="sidebarUserId">ID: ---</div>
+    </div>
+  </div>
+  <nav class="sidebar-nav">
+    <div class="nav-section">Overview</div>
+    <a href="dashboard.html" class="nav-item"><i class="bi bi-grid-1x2"></i><span>Dashboard</span></a>
+    <a href="transactions.html" class="nav-item"><i class="bi bi-receipt"></i><span>Transactions</span></a>
+    <div class="nav-section">Wallet</div>
+    <a href="deposit.html" class="nav-item"><i class="bi bi-arrow-down-circle"></i><span>Deposit</span></a>
+    <a href="withdrawal.html" class="nav-item"><i class="bi bi-arrow-up-circle"></i><span>Withdraw</span></a>
+    <a href="swap.html" class="nav-item active" aria-current="page"><i class="bi bi-arrow-repeat"></i><span>Swap RND</span></a>
+    <a href="transfer.html" class="nav-item"><i class="bi bi-send"></i><span>Send Money</span></a>
+    <div class="nav-section">Staking</div>
+    <a href="buy-package.html" class="nav-item"><i class="bi bi-box-seam"></i><span>Buy Package</span></a>
+    <a href="invoice.html" class="nav-item"><i class="bi bi-file-earmark-text"></i><span>Invoice</span></a>
+    <div class="nav-section">Network</div>
+    <a href="referrals.html" class="nav-item"><i class="bi bi-people"></i><span>Referrals</span></a>
+    <a href="rank-reward.html" class="nav-item"><i class="bi bi-trophy"></i><span>Rank Reward</span></a>
+    <a href="direct-offer.html" class="nav-item direct-offer-nav"><i class="bi bi-gift"></i><span>Direct Offer</span></a>
+    <div class="nav-section">Account</div>
+    <a href="profile.html" class="nav-item"><i class="bi bi-person"></i><span>Profile</span></a>
+    <a href="support.html" class="nav-item" target="_blank" rel="noopener"><i class="bi bi-headset"></i><span>Support Center</span></a>
+  </nav>
+  <div class="sidebar-footer">
+    <a href="#" class="nav-item nav-logout" id="logoutBtnSidebar"><i class="bi bi-box-arrow-right"></i><span>Logout</span></a>
+  </div>
+</aside>
 
-    <!-- Loading State -->
-    <div id="loadingState" class="loading-overlay">
-        <div class="spinner-custom"></div>
-        <p>Loading your RND wallet...</p>
+<div class="app-main">
+  <header class="topbar">
+    <button class="sidebar-toggle" id="sidebarToggle" type="button" aria-label="Open menu" aria-controls="sidebarPanel" aria-expanded="false"><i class="bi bi-list"></i></button>
+    <div class="topbar-title">
+      <h1>Swap RND</h1>
+      <span class="topbar-sub">Convert RND to USDT • credited to your Swap Wallet</span>
+    </div>
+    <div class="topbar-actions">
+      <span class="rate-chip"><i class="bi bi-graph-up"></i><span id="rateChipValue">1 RND = $—</span></span>
+      <span class="live-indicator" id="liveIndicator"><span class="pulse"></span><span class="live-text">Live</span></span>
+    </div>
+  </header>
+
+  <main class="dashboard-container">
+
+    <!-- Loading -->
+    <div id="loadingState" class="skeleton-wrap" aria-busy="true">
+      <div class="sk-grid sk-grid-3" style="grid-template-columns:2fr 1fr"><div class="sk" style="height:420px"></div><div class="sk" style="height:200px"></div></div>
+      <p class="sk-text">Loading your RND wallet...</p>
     </div>
 
-    <!-- Swap Form -->
-    <div id="swapFormCard" class="swap-card hidden">
-        <div class="swap-header">
-            <h2><i class="bi bi-arrow-left-right me-2"></i>Swap RND</h2>
-            <p>Convert your RND to USDT instantly</p>
+    <div id="swapFormCard" class="swap-layout" hidden>
+      <!-- ====== SWAP FORM ====== -->
+      <section class="swap-card" aria-labelledby="swapTitle">
+        <h2 id="swapTitle"><i class="bi bi-arrow-left-right"></i>Swap RND → USDT</h2>
+        <p class="lead">Swapped USDT is credited to your <b style="color:var(--rnd-cyan)">Swap Wallet</b>.</p>
+
+        <div class="swap-box">
+          <div class="swap-box-top">
+            <label for="swapAmount">You send</label>
+            <span>Balance: <b id="rndBalanceInline">0.0000</b> <button type="button" id="maxBtn">MAX</button></span>
+          </div>
+          <div class="swap-box-row">
+            <input type="number" id="swapAmount" class="swap-input" placeholder="0.0000" step="0.0001" min="0" inputmode="decimal" autocomplete="off">
+            <span class="token rnd"><span class="t-dot">R</span>RND</span>
+          </div>
         </div>
 
-        <!-- RND Wallet Display -->
-        <div class="rnd-balance-box">
-            <div>
-                <div class="label">RND Wallet Balance</div>
-                <div class="value" id="rndWalletValue">0.0000 RND</div>
-            </div>
-            <i class="bi bi-database" style="font-size: 2rem; color: #60a5fa; opacity: 0.6;"></i>
+        <div class="swap-arrow" aria-hidden="true"><span><i class="bi bi-arrow-down"></i></span></div>
+
+        <div class="swap-box">
+          <div class="swap-box-top"><span>You receive</span><span>to Swap Wallet</span></div>
+          <div class="swap-box-row">
+            <div class="swap-output muted" id="youReceive">0.00</div>
+            <span class="token usdt"><span class="t-dot">$</span>USDT</span>
+          </div>
+          <div class="dest-note"><i class="bi bi-wallet2"></i>Destination: Swap Wallet (USDT)</div>
         </div>
 
-        <!-- Destination Wallet Dropdown -->
-        <div style="margin-bottom: 22px;">
-            <label class="form-label-custom">Destination Wallet</label>
-            <select id="toWallet" class="form-select-custom">
-                <option value="depositWallet">Deposit Wallet</option>
-                <option value="referralWallet">Referral Wallet</option>
-            </select>
+        <div class="swap-error" id="swapError" role="alert"></div>
+        <div class="rate-warning" id="rateWarning"></div>
+
+        <div class="detail-rows">
+          <div class="detail-row"><span>Live RND rate</span><b id="liveRate">--</b></div>
+          <div class="detail-row"><span>Rate source</span><b id="rateSource">--</b></div>
+          <div class="detail-row total"><span>You will receive</span><b id="youReceiveRow">--</b></div>
         </div>
 
-        <!-- Amount Input -->
-        <div style="margin-bottom: 8px;">
-            <label class="form-label-custom">Amount to Swap (RND)</label>
-            <input type="number" id="swapAmount" class="form-control-custom"
-                   placeholder="0.0000" step="0.0001" min="0" autocomplete="off">
+        <button class="swap-btn" id="swapBtn" type="button" disabled><i class="bi bi-arrow-left-right"></i>Swap Now</button>
+      </section>
+
+      <!-- ====== SIDE INFO ====== -->
+      <aside>
+        <div class="side-wallet wallet-card rnd" style="padding:16px">
+          <div class="wallet-icon"><i class="bi bi-coin"></i></div>
+          <div><div class="sw-label">RND Wallet</div><div class="sw-value" id="rndWalletValue">0.0000 RND</div></div>
+        </div>
+        <div class="side-wallet wallet-card swap" style="padding:16px">
+          <div class="wallet-icon"><i class="bi bi-arrow-repeat"></i></div>
+          <div><div class="sw-label">Swap Wallet</div><div class="sw-value" id="swapWalletValue">0.00 USDT</div></div>
         </div>
 
-        <!-- Rate Preview -->
-        <div class="rate-preview">
-            <div class="rate-row">
-                <span class="label">Live RND Rate</span>
-                <span class="value" id="liveRate">$0.00</span>
-            </div>
-            <div class="rate-row total">
-                <span class="label">You Will Receive</span>
-                <span class="value" id="youReceive">0.00 USDT</span>
-            </div>
+        <div class="card-glass" style="margin-top:16px">
+          <div class="section-head"><h2><i class="bi bi-info-circle"></i>How swap works</h2></div>
+          <ul class="info-list">
+            <li><i class="bi bi-check2-circle"></i><span>RND is taken from your RND Wallet and USDT is added to your Swap Wallet.</span></li>
+            <li><i class="bi bi-check2-circle"></i><span>The rate is locked when you press Swap Now, so it cannot change while you confirm.</span></li>
+            <li><i class="bi bi-check2-circle"></i><span>Swap Wallet USDT can pay 50% of a package. The other 50% comes from your Deposit or Referral Wallet.</span></li>
+            <li><i class="bi bi-check2-circle"></i><span>Every swap is saved in your <a href="transactions.html" class="text-success">transaction history</a>.</span></li>
+          </ul>
         </div>
-
-        <!-- Swap Button -->
-        <button class="swap-btn" id="swapBtn">
-            <i class="bi bi-arrow-left-right me-2"></i>Swap Now
-        </button>
+      </aside>
     </div>
+  </main>
+
+  <footer class="app-footer">
+    <span>&copy; <span class="js-year">2026</span> Ran Digital (RND) • staking.randigital.in</span>
+    <a href="support.html" target="_blank" rel="noopener">Support</a>
+  </footer>
 </div>
 
-<script type="module" src="swap.js"></script>
+<!-- ====== MOBILE BOTTOM NAV ====== -->
+<nav class="bottom-nav" aria-label="Quick navigation">
+  <a href="dashboard.html"><i class="bi bi-grid-1x2"></i><span>Home</span></a>
+  <a href="deposit.html"><i class="bi bi-arrow-down-circle"></i><span>Deposit</span></a>
+  <a href="buy-package.html" class="bn-main"><i class="bi bi-box-seam"></i><span>Buy</span></a>
+  <a href="swap.html" class="active" aria-current="page"><i class="bi bi-arrow-repeat"></i><span>Swap</span></a>
+  <button type="button" id="bottomMenuBtn" aria-label="Open menu"><i class="bi bi-list"></i><span>Menu</span></button>
+</nav>
+
+<!-- ====== CONFIRM DIALOG ====== -->
+<div class="modal-backdrop-x" id="confirmModal" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+  <div class="modal-x">
+    <h3 id="confirmTitle"><i class="bi bi-shield-check"></i>Confirm Swap</h3>
+    <div class="detail-rows">
+      <div class="detail-row"><span>You send</span><b id="cfSend">--</b></div>
+      <div class="detail-row"><span>Rate (locked)</span><b id="cfRate">--</b></div>
+      <div class="detail-row"><span>Destination</span><b>Swap Wallet</b></div>
+      <div class="detail-row total"><span>You receive</span><b id="cfReceive">--</b></div>
+    </div>
+    <div class="rate-warning" id="cfWarning"></div>
+    <div class="lock-note"><i class="bi bi-lock-fill"></i><span>This rate is locked and will not change during the swap.</span></div>
+    <div class="modal-actions">
+      <button type="button" class="btn-outline-custom" id="cfCancel">Cancel</button>
+      <button type="button" class="swap-btn" id="cfConfirm"><i class="bi bi-check2"></i>Confirm Swap</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  document.querySelectorAll('.js-year').forEach(function (el) { el.textContent = String(new Date().getFullYear()); });
+</script>
+<script type="module" src="swap.js?v=20261203"></script>
 </body>
 </html>
