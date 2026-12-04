@@ -43,6 +43,10 @@
 //    (the full list is on transactions.html). Nothing else changed.
 // v13.2: Welcome chips show "Day N" (as the old dashboard), days since the
 //    ID was created and days since the first package (India date).
+// v13.3: "Total Stake" is now added up from the user's packages (active +
+//    completed, refunded/cancelled not counted) — exactly like the Invoice
+//    page. Before, it showed the stored totalStake field, which was too low
+//    on some accounts. Display only; nothing is written to the database.
 // ============================================================
 
 import { initializeApp } from "firebase/app";
@@ -767,21 +771,31 @@ async function runPendingCommissions(uid) {
 // ============================================================
 // STATS
 // ============================================================
+// Package amount: new packages store totalAmount, old ones usdtAmount (same as invoice.js)
+const pkgAmount = (pkg) => num(pkg.totalAmount ?? pkg.usdtAmount);
+
 function calculateStats() {
-    let locked = 0, daily = 0, active = 0, stake = 0, released = 0;
+    let locked = 0, daily = 0, active = 0, stake = 0, released = 0, invested = 0, counted = 0;
     for (const pkg of Object.values(packages || {})) {
         if (!pkg || typeof pkg !== 'object') continue;
+        const st = String(pkg.status || '').toLowerCase();
         if (pkg.status === 'active') {
             locked += num(pkg.remainingRND);
             daily += num(pkg.dailyRelease);
             active++;
-            stake += num(pkg.usdtAmount);
+            stake += pkgAmount(pkg);
+        }
+        // Total invested = active + completed packages (refunded / cancelled / failed not counted)
+        if ((st === 'active' || st === 'completed') && pkg.refunded !== true) {
+            invested += pkgAmount(pkg);
+            counted++;
         }
         released += num(pkg.releasedRND);
     }
     return {
         totalLockedRND: round8(locked), totalDailyRelease: round8(daily), activePackages: active,
-        activeStake: round2(stake), totalReleasedFromPackages: round8(released),
+        activeStake: round2(stake), totalInvested: round2(invested), countedPackages: counted,
+        totalReleasedFromPackages: round8(released),
         totalPackages: Object.keys(packages || {}).length
     };
 }
@@ -909,7 +923,8 @@ function renderDashboard(uid) {
     const referralLink = `${REGISTER_URL}?ref=${encodeURIComponent(referralCode)}`;
     const lockedRnd = stats.totalLockedRND || num(p.lockedRND);
     const totalReleased = Math.max(num(p.totalReleased), stats.totalReleasedFromPackages);
-    const totalStake = num(p.totalStake) || stats.activeStake;
+    // Same as Invoice "Total Invested"; stored field only if no package could be read
+    const totalStake = stats.countedPackages > 0 ? stats.totalInvested : num(p.totalStake);
     const levelColors = ['var(--rnd-green)', 'var(--rnd-mint)', 'var(--rnd-blue)', 'var(--rnd-violet)', 'var(--rnd-pink)'];
     const levelPct = ['8%', '4%', '2%', '1%', '1%'];
     const shareText = encodeURIComponent('Join me on RND Staking: ' + referralLink);
