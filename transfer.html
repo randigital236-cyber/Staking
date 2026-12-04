@@ -18,7 +18,7 @@
 
   <!-- Shared app shell + page styles -->
   <link rel="stylesheet" href="dashboard.css?v=20261203">
-  <link rel="stylesheet" href="transfer.css?v=20261203">
+  <link rel="stylesheet" href="transfer.css?v=20261204">
 
   <script type="importmap">
   {
@@ -91,6 +91,7 @@
     <section class="tf-wallets">
       <div class="tf-wallet deposit"><div class="wi"><i class="bi bi-wallet2"></i></div><div><div class="wl">Deposit Wallet</div><div class="wv" id="balanceDeposit">$0.00</div></div></div>
       <div class="tf-wallet referral"><div class="wi"><i class="bi bi-people"></i></div><div><div class="wl">Referral Wallet</div><div class="wv" id="balanceReferral">$0.00</div></div></div>
+      <div class="tf-wallet swap"><div class="wi"><i class="bi bi-arrow-repeat"></i></div><div><div class="wl">Swap Wallet</div><div class="wv" id="balanceSwap">$0.00</div></div></div>
       <div class="tf-wallet rnd"><div class="wi"><i class="bi bi-coin"></i></div><div><div class="wl">RND Wallet</div><div class="wv" id="balanceRND">0.0000 RND</div></div></div>
     </section>
 
@@ -108,6 +109,7 @@
           <select id="walletSelect" class="form-control-custom tf-select">
             <option value="depositWallet">💰 Deposit Wallet (USDT)</option>
             <option value="referralWallet">💳 Referral Wallet (USDT)</option>
+            <option value="swapWallet">🔄 Swap Wallet (USDT)</option>
             <option value="rndWallet">📊 RND Wallet (RND)</option>
           </select>
           <span class="form-hint">The money arrives in the same wallet of the recipient.</span>
@@ -210,6 +212,6 @@
 <script>
   document.querySelectorAll('.js-year').forEach(function (el) { el.textContent = String(new Date().getFullYear()); });
 </script>
-<script type="module" src="transfer.js?v=20261203"></script>
+<script type="module" src="transfer.js?v=20261204"></script>
 </body>
 </html>
