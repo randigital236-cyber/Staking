@@ -1,5 +1,7 @@
 // ============================================================
-// TRANSFER.JS — v10 (2026 redesign)
+// TRANSFER.JS — v10.1 (2026 redesign)
+// v10.1: Swap Wallet (USDT) can now be transferred too — same atomic engine,
+//        money arrives in the recipient's Swap Wallet.
 // v10 (vs v9.0) — money engine UNCHANGED (one atomic update with
 // increment(); the database rejects it if the sender would go negative):
 //   [SECURITY] Transfer password now stored as a SALTED hash ("v2$...").
@@ -63,8 +65,8 @@ const db = getDatabase(app);
 // ============================================================
 // Config
 // ============================================================
-const WALLET_CURRENCY = { depositWallet: 'USDT', referralWallet: 'USDT', rndWallet: 'RND' };
-const WALLET_PRECISION = { depositWallet: 2, referralWallet: 2, rndWallet: 8 };
+const WALLET_CURRENCY = { depositWallet: 'USDT', referralWallet: 'USDT', swapWallet: 'USDT', rndWallet: 'RND' };
+const WALLET_PRECISION = { depositWallet: 2, referralWallet: 2, swapWallet: 2, rndWallet: 8 };
 
 const ACTIVE_REQUESTS_KEY = 'activeTransferRequestIds';
 const WRITE_TIMEOUT_MS = 20000;               // इससे ज़्यादा लगे तो "confirming" mode
@@ -77,7 +79,7 @@ const KEY_SAFE = /^[A-Za-z0-9_-]{1,128}$/;    // Firebase path में सि�
 // ============================================================
 let currentUserId = null;
 let currentProfile = null;           // { name, username, referralCode }
-let currentBalances = { depositWallet: 0, referralWallet: 0, rndWallet: 0 };
+let currentBalances = { depositWallet: 0, referralWallet: 0, swapWallet: 0, rndWallet: 0 };
 let transferLock = false;
 let transferBusy = false;
 let pendingTransfer = null;
@@ -750,6 +752,7 @@ function openPasswordVerify(details) {
     let walletIcon = 'bi-wallet2';
     if (details.walletType === 'referralWallet') { walletClass = 'referral'; walletIcon = 'bi-coin'; }
     if (details.walletType === 'rndWallet') { walletClass = 'rnd'; walletIcon = 'bi-database'; }
+    if (details.walletType === 'swapWallet') { walletClass = 'swap'; walletIcon = 'bi-arrow-repeat'; }
 
     detailsEl.innerHTML = `
         <div class="verify-row">
@@ -1006,6 +1009,7 @@ async function handleForgotReset() {
 function getWalletLabel(w) {
     if (w === 'depositWallet') return '💰 Deposit Wallet';
     if (w === 'referralWallet') return '💳 Referral Wallet';
+    if (w === 'swapWallet') return '🔄 Swap Wallet';
     if (w === 'rndWallet') return '📊 RND Wallet';
     return w;
 }
@@ -1114,10 +1118,10 @@ async function handleTransferSubmit(e) {
 }
 
 // ============================================================
-// Balance (सिर्फ 3 छोटे number listeners)
+// Balance (सिर्फ 4 छोटे number listeners)
 // ============================================================
 function setupBalanceListeners(uid) {
-    ['depositWallet', 'referralWallet', 'rndWallet'].forEach((w) => {
+    ['depositWallet', 'referralWallet', 'swapWallet', 'rndWallet'].forEach((w) => {
         const off = onValue(ref(db, `users/${uid}/${w}`), (snap) => {
             const n = Number(snap.val() || 0);
             currentBalances[w] = isFinite(n) ? n : 0;
@@ -1130,9 +1134,11 @@ function setupBalanceListeners(uid) {
 function updateBalanceUI() {
     const dep = document.getElementById('balanceDeposit');
     const refEl = document.getElementById('balanceReferral');
+    const swapEl = document.getElementById('balanceSwap');
     const rnd = document.getElementById('balanceRND');
     if (dep) dep.textContent = '$' + (currentBalances.depositWallet || 0).toFixed(2);
     if (refEl) refEl.textContent = '$' + (currentBalances.referralWallet || 0).toFixed(2);
+    if (swapEl) swapEl.textContent = '$' + (currentBalances.swapWallet || 0).toFixed(2);
     if (rnd) rnd.textContent = (currentBalances.rndWallet || 0).toFixed(4) + ' RND';
     updateAvailableText();
 }
