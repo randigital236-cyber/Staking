@@ -4,11 +4,12 @@
    ========================================================= */
 .me-2{margin-right:.4rem}
 
-.tf-wallets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.tf-wallets{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
 .tf-wallet{display:flex;align-items:center;gap:12px;padding:14px 16px;border-radius:14px;min-width:0;background:var(--rnd-surface);border:1px solid var(--rnd-border);border-top:3px solid var(--accent)}
 .tf-wallet>div:last-child{min-width:0}
 .tf-wallet.deposit{--accent:var(--rnd-green);--soft:var(--rnd-green-soft)}
 .tf-wallet.referral{--accent:var(--rnd-gold);--soft:var(--rnd-gold-soft)}
+.tf-wallet.swap{--accent:var(--rnd-cyan,#22d3ee);--soft:var(--rnd-cyan-soft,rgba(34,211,238,.12))}
 .tf-wallet.rnd{--accent:var(--rnd-blue);--soft:var(--rnd-blue-soft)}
 .tf-wallet .wi{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;flex-shrink:0;background:var(--soft);color:var(--accent);font-size:1.1rem}
 .tf-wallet .wl{font-size:.78rem;color:var(--rnd-muted)}
@@ -90,8 +91,9 @@
 .verify-wallet-badge.deposit{background:var(--rnd-green-soft);color:var(--rnd-green)}
 .verify-wallet-badge.referral{background:var(--rnd-gold-soft);color:var(--rnd-gold)}
 .verify-wallet-badge.rnd{background:var(--rnd-blue-soft);color:var(--rnd-blue)}
+.verify-wallet-badge.swap{background:var(--rnd-cyan-soft,rgba(34,211,238,.12));color:var(--rnd-cyan,#22d3ee)}
 
-@media (max-width:1100px){.tf-layout{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:1100px){.tf-layout{grid-template-columns:minmax(0,1fr)}.tf-wallets{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:640px){
   .tf-wallets{grid-template-columns:minmax(0,1fr)}
   .tf-actions{grid-template-columns:1fr}
