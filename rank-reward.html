@@ -18,7 +18,7 @@
 
   <!-- Shared app shell + page styles -->
   <link rel="stylesheet" href="dashboard.css?v=20261203">
-  <link rel="stylesheet" href="rank-reward.css?v=20261203">
+  <link rel="stylesheet" href="rank-reward.css?v=20261206">
 
   <script type="importmap">
   {
@@ -101,6 +101,12 @@
         <div class="rk-grid" id="rankList"></div>
       </section>
 
+      <!-- DIAMOND ROYALTY (after the last rank reward) -->
+      <section class="section">
+        <div class="section-head"><h2><i class="bi bi-gem"></i>Diamond Royalty</h2><span class="text-muted" style="font-size:.8rem">5% of company business • lifetime</span></div>
+        <div id="royaltySection"></div>
+      </section>
+
       <section class="section rk-bottom">
         <div class="card-glass">
           <div class="section-head"><h2><i class="bi bi-info-circle"></i>How it works</h2></div>
@@ -109,6 +115,7 @@
             <li><i class="bi bi-check2-circle"></i><span><b>Package Investment</b> is the total of your own packages. Several packages are added together.</span></li>
             <li><i class="bi bi-check2-circle"></i><span>When both conditions are complete, the reward is credited <b>once</b> to your Deposit Wallet automatically.</span></li>
             <li><i class="bi bi-check2-circle"></i><span>Failed or refunded packages are not counted.</span></li>
+            <li><i class="bi bi-check2-circle"></i><span>After <b>Diamond</b>, you join the <b>Diamond Royalty</b>: 5% of company business, shared equally among Diamonds who add at least 1 direct ID ($100+) that month. Credited automatically to your Deposit Wallet every month, lifetime.</span></li>
           </ul>
         </div>
         <div class="card-glass">
@@ -138,6 +145,6 @@
 <script>
   document.querySelectorAll('.js-year').forEach(function (el) { el.textContent = String(new Date().getFullYear()); });
 </script>
-<script type="module" src="rank-reward.js?v=20261203"></script>
+<script type="module" src="rank-reward.js?v=20261206"></script>
 </body>
 </html>
