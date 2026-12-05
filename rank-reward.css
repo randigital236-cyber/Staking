@@ -1,5 +1,5 @@
 /* =========================================================
-   RND Staking - Rank Reward Page (v2, 2026 redesign)
+   RND Staking - Rank Reward Page (v3: + Diamond Royalty)
    Loaded AFTER dashboard.css (app shell, tokens, cards, toasts).
    ========================================================= */
 
@@ -85,3 +85,43 @@
   .rk-name{font-size:1.5rem}
   .rk-badge{width:56px;height:56px;font-size:1.6rem}
 }
+
+/* ====== DIAMOND ROYALTY (v3) ====== */
+.ry-card{position:relative;overflow:hidden;isolation:isolate;padding:20px;border-radius:var(--rnd-radius-lg);border:1px solid rgba(167,139,250,.35);background:linear-gradient(135deg,#1c1533 0%,#121a2e 60%,#0b1324 100%)}
+.ry-card::after{content:"";position:absolute;z-index:-1;right:-90px;top:-110px;width:300px;height:300px;border-radius:50%;background:radial-gradient(circle,rgba(167,139,250,.22),transparent 65%)}
+.ry-card.locked{opacity:.95}
+.ry-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+.ry-ico{width:52px;height:52px;border-radius:16px;display:grid;place-items:center;font-size:1.6rem;flex-shrink:0;background:var(--rnd-violet-soft);border:1px solid rgba(167,139,250,.4)}
+.ry-title{flex:1;min-width:0}
+.ry-title b{display:block;font:800 1.15rem var(--rnd-font-display);color:var(--rnd-violet)}
+.ry-title span{font-size:.78rem;color:var(--rnd-muted)}
+.ry-rules{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:9px;font-size:.85rem;color:var(--rnd-muted)}
+.ry-rules li{display:flex;gap:9px}
+.ry-rules i{color:var(--rnd-violet);margin-top:2px}
+.ry-rules b{color:var(--rnd-text)}
+.ry-progress{margin-top:16px}
+.ry-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0}
+.ry-status{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:11px 14px;border-radius:12px;font-size:.86rem;font-weight:600}
+.ry-status.ok{background:var(--rnd-green-soft);color:var(--rnd-green)}
+.ry-status.warn{background:var(--rnd-gold-soft);color:var(--rnd-gold)}
+.ry-status.wait{background:rgba(148,163,184,.1);color:var(--rnd-muted)}
+.ry-retry{border:0;background:none;color:var(--rnd-mint);font-weight:700;cursor:pointer;padding:0}
+.ry-list{display:grid;gap:6px;margin-top:10px}
+.ry-item{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:10px;background:rgba(6,10,20,.45);border:1px solid var(--rnd-border);font-size:.84rem;min-width:0}
+.ry-item i{color:var(--rnd-green)}
+.ry-item span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ry-item b{color:var(--rnd-green);white-space:nowrap}
+/* v12: live royalty pool + history */
+.ry-pool{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.rs.violet{border-color:rgba(167,139,250,.4);background:rgba(167,139,250,.08)}
+.rs.violet .n{color:var(--rnd-violet)}
+.ry-first{margin-top:10px}
+.ry-note{margin-top:10px;font-size:.76rem;color:var(--rnd-dim)}
+.ry-dim{color:var(--rnd-dim);font-size:.78rem}
+.ry-sub{margin:16px 0 8px;font-size:.8rem;font-weight:700;color:var(--rnd-muted);text-transform:uppercase;letter-spacing:.04em}
+.ry-table-wrap{overflow-x:auto;border-radius:12px;border:1px solid var(--rnd-border)}
+.ry-table{width:100%;border-collapse:collapse;font-size:.83rem;min-width:420px}
+.ry-table th{text-align:left;padding:9px 12px;font-size:.72rem;font-weight:700;color:var(--rnd-muted);background:rgba(6,10,20,.5);white-space:nowrap}
+.ry-table td{padding:9px 12px;border-top:1px solid var(--rnd-border);font-variant-numeric:tabular-nums;white-space:nowrap}
+@media (max-width:900px){.ry-pool{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:520px){.ry-card{padding:16px}.ry-stats{grid-template-columns:minmax(0,1fr)}}
