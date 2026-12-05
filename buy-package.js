@@ -29,6 +29,15 @@
 // - Live listeners only on the 3 USDT wallets.
 // - The purchase transaction runs only when the user confirms a purchase.
 // - Users can no longer write settings/rate (old code did when it was missing).
+//
+// v3.1 DIAMOND ROYALTY BUSINESS COUNTER
+// - Every new package (from 6 Dec 2026, India time) adds its amount ONCE
+//   to royalty/days/{YYYY-MM-DD}/business (company business per day).
+//   The Rank Reward page uses these daily totals for the 5% Diamond Royalty.
+// - The package gets royaltyCounted = that day, in the SAME atomic write,
+//   so a package is never counted twice (also blocked by Firebase Rules).
+// - If the write fails (network), it is retried the next time the buyer
+//   opens this page. Nothing else in the purchase flow was changed.
 // ============================================================
 
 import { initializeApp } from "firebase/app";
@@ -134,6 +143,41 @@ function randomId() {
     return Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
 }
 function serverNow() { return Date.now() + serverOffset; }
+// ============================================================
+// DIAMOND ROYALTY — company business counter (v3.1)
+// ============================================================
+const ROYALTY_TRACK_START = Date.UTC(2026, 11, 5, 18, 30); // 6 Dec 2026 00:00 India time
+function dayKeyOf(ts) {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ts));
+}
+function needsRoyaltyCount(pkg) {
+    if (!pkg || typeof pkg !== 'object' || pkg.royaltyCounted) return false;
+    const st = String(pkg.status || '').toLowerCase();
+    if ((st !== 'active' && st !== 'completed') || pkg.refunded === true) return false;
+    const t = num(pkg.purchaseDate || pkg.timestamp);
+    return t >= ROYALTY_TRACK_START && num(pkg.usdtAmount) > 0;
+}
+async function countRoyaltyBusiness(uid, pkgId) {
+    const pkg = packages && packages[pkgId];
+    if (!needsRoyaltyCount(pkg)) return;
+    const day = dayKeyOf(num(pkg.purchaseDate || pkg.timestamp));
+    try {
+        await update(ref(db), {
+            [`users/${uid}/packages/${pkgId}/royaltyCounted`]: day,
+            [`royalty/days/${day}/business`]: increment(num(pkg.usdtAmount)),
+            [`royalty/days/${day}/lastUid`]: uid,
+            [`royalty/days/${day}/lastPkg`]: pkgId
+        });
+        if (packages[pkgId]) packages[pkgId].royaltyCounted = day;
+    } catch (err) {
+        console.warn('Royalty business count will be retried on the next visit:', err && err.message);
+    }
+}
+async function countPendingRoyalty(uid) {
+    const ids = Object.keys(packages || {}).filter((k) => needsRoyaltyCount(packages[k])).slice(0, 5);
+    for (const id of ids) await countRoyaltyBusiness(uid, id);
+}
+
 function todayKey() {
     return new Intl.DateTimeFormat('en-CA', { timeZone: TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(serverNow()));
 }
@@ -946,6 +990,9 @@ async function confirmPurchase() {
             console.warn('Commission will be retried by the dashboard:', err);
         }
 
+        // Diamond Royalty: add this package to today's company business (once)
+        await countRoyaltyBusiness(currentUserId, res.packageId || doneAttempt.packageId);
+
         historyShown = HISTORY_PAGE;
         renderHistory();
         renderWallets();
@@ -1036,6 +1083,7 @@ onAuthStateChanged(auth, async (user) => {
 
         renderPage();
         attachLive(user.uid);
+        countPendingRoyalty(user.uid); // retry any package not yet added to royalty business
 
         // Pre-select a plan from ?plan=6months / 12months / 18months
         const pre = new URLSearchParams(location.search).get('plan');
