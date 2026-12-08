@@ -18,14 +18,15 @@
 
   <!-- Shared app shell + page styles -->
   <link rel="stylesheet" href="dashboard.css?v=20261203">
-  <link rel="stylesheet" href="withdrawal.css?v=20261203">
+  <link rel="stylesheet" href="withdrawal.css?v=20261209">
 
   <script type="importmap">
   {
     "imports": {
       "firebase/app": "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js",
       "firebase/auth": "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js",
-      "firebase/database": "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js"
+      "firebase/database": "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js",
+      "firebase/functions": "https://www.gstatic.com/firebasejs/10.7.1/firebase-functions.js"
     }
   }
   </script>
@@ -135,6 +136,15 @@
       </div>
     </div>
 
+    <div id="wdAcctWrap" style="display:none;margin-top:12px">
+      <label class="form-label" for="withdrawAccountPassword">Account (login) Password</label>
+      <div class="pwd-wrap">
+        <input type="password" id="withdrawAccountPassword" class="form-control-custom" autocomplete="current-password" spellcheck="false" placeholder="The password you use to log in">
+        <button type="button" class="pwd-eye-btn" id="toggleWdAcc" aria-label="Show password"><i class="bi bi-eye"></i></button>
+      </div>
+      <small class="form-hint">For your security we confirm your login once before a withdrawal.</small>
+    </div>
+
     <div class="modal-note"><i class="bi bi-info-circle"></i><span>Use a strong password (minimum 6 characters). Don't reuse your account login password.</span></div>
     <div class="modal-error" id="withdrawPasswordError" role="alert"></div>
     <div class="text-right"><button type="button" id="forgotWithdrawPasswordBtn" class="link-btn"><i class="bi bi-question-circle"></i> Forgot password?</button></div>
@@ -184,6 +194,6 @@
 <script>
   document.querySelectorAll('.js-year').forEach(function (el) { el.textContent = String(new Date().getFullYear()); });
 </script>
-<script type="module" src="withdrawal.js?v=20261203"></script>
+<script type="module" src="withdrawal.js?v=20261210"></script>
 </body>
 </html>
