@@ -1,6 +1,17 @@
 // ============================================================
-// RND STAKING - DEPOSIT PAGE (v4, 2026 redesign)
+// RND STAKING - DEPOSIT PAGE (v5, 2026 redesign)
 // ============================================================
+// v5 (8 Dec 2026): CLOUD FUNCTIONS
+// - The deposit is now verified AND credited by the SERVER
+//   (function depositVerify): BSC check, exact blockchain amount,
+//   3 confirmations, one hash only once. The page cannot credit itself.
+// - While confirmations are still coming, the page asks the server again
+//   every 15 seconds (up to 10 minutes). A pending hash is remembered on
+//   this device and checked again when the page is opened later.
+// - Same design, same messages, same Recent Deposits list.
+// - verifyTransaction.js and the ethers library are no longer needed here.
+// ------------------------------------------------------------
+// (v4 notes)
 // Real BSC blockchain verification is UNCHANGED: it is done by
 // verifyTransaction.js (completeDeposit / checkPendingVerifications /
 // cleanupStaleLocks) with the same deposit address and USDT contract
@@ -23,13 +34,7 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getAuth, onAuthStateChanged, signOut } from "firebase/auth";
 import { getDatabase, ref, get, onValue, query, orderByChild, limitToLast } from "firebase/database";
-
-// Real verification (unchanged file)
-import {
-    completeDeposit as realCompleteDeposit,
-    cleanupStaleLocks as realCleanupStaleLocks,
-    checkPendingVerifications as realCheckPendingVerifications
-} from './verifyTransaction.js';
+import { getFunctions, httpsCallable } from "firebase/functions";
 
 // Wallet config (unchanged file)
 import { WALLET_CONFIG } from './wallet.js';
@@ -52,6 +57,7 @@ const firebaseConfig = {
 const app = getApps().some((a) => a.name === "[DEFAULT]") ? getApp() : initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
+const fns = getFunctions(app, 'asia-southeast1');
 
 const DEPOSIT_WALLET_ADDRESS = WALLET_CONFIG.DEPOSIT_WALLET;
 const RECENT_SCAN = 60;
@@ -597,11 +603,63 @@ function renderDepositUI(depositWallet) {
 }
 
 // ============================================================
+// SERVER VERIFICATION (Cloud Function "depositVerify")
+// Same callbacks as the old completeDeposit(): onPending / onSuccess / onError
+// ============================================================
+const POLL_MS = 15000;
+const MAX_WAIT_MS = 10 * 60 * 1000;
+const PENDING_TTL = 24 * 60 * 60 * 1000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const pendingKey = (uid) => `rnd_dep_pending_${uid}`;
+function readPending(uid) {
+    try {
+        const list = JSON.parse(localStorage.getItem(pendingKey(uid)) || '[]');
+        return Array.isArray(list) ? list.filter((p) => p && /^0x[a-f0-9]{64}$/.test(p.txHash) && Date.now() - num(p.at) < PENDING_TTL) : [];
+    } catch (_) { return []; }
+}
+function writePending(uid, list) { try { localStorage.setItem(pendingKey(uid), JSON.stringify(list.slice(-10))); } catch (_) { /* ignore */ } }
+function addPending(uid, txHash, amount) { writePending(uid, readPending(uid).filter((p) => p.txHash !== txHash).concat([{ txHash, amount: num(amount), at: Date.now() }])); }
+function removePending(uid, txHash) { writePending(uid, readPending(uid).filter((p) => p.txHash !== txHash)); }
+
+async function realCompleteDeposit(userId, txHash, amount, onPending, onSuccess, onError) {
+    const call = httpsCallable(fns, 'depositVerify', { timeout: 70000 });
+    const startedAt = Date.now();
+    addPending(userId, txHash, amount);
+    while (true) {
+        let r;
+        try {
+            r = (await call({ txHash, amount: num(amount) })).data || {};
+        } catch (err) {
+            console.error('depositVerify call failed:', err);
+            if (Date.now() - startedAt < MAX_WAIT_MS && /unavailable|deadline|internal|network/i.test(String(err.code || err.message))) {
+                await sleep(POLL_MS);
+                continue;
+            }
+            return { success: false, error: 'Network error while verifying. Please try again in a minute.' };
+        }
+        if (r.ok && !r.alreadyCredited) {
+            removePending(userId, txHash);
+            if (onSuccess) onSuccess(r.newBalance, r.amountCredited, r.blockNumber);
+            return { success: true, amount: r.amountCredited };
+        }
+        if (r.alreadyCredited) { removePending(userId, txHash); return { alreadyCredited: true }; }
+        if (r.pending || r.retryable) {
+            if (r.pending && onPending) onPending(r.confirmations, null, 'pending');
+            if (Date.now() - startedAt >= MAX_WAIT_MS) return { pending: true };
+            await sleep(POLL_MS);
+            continue;
+        }
+        removePending(userId, txHash);
+        return { success: false, error: r.error || 'Verification failed', amountMismatch: !!r.amountMismatch, blockchainAmount: r.blockchainAmount || undefined };
+    }
+}
+
+// ============================================================
 // PENDING VERIFICATIONS (same flow as before)
 // ============================================================
 async function resumePendingVerifications(userId) {
     try {
-        const pendingTxs = await realCheckPendingVerifications(userId);
+        const pendingTxs = readPending(userId).map((p) => ({ txHash: p.txHash, lockData: { amount: p.amount } }));
         const container = $('pendingVerifications');
         if (!pendingTxs || pendingTxs.length === 0) {
             if (container) container.innerHTML = '';
@@ -648,7 +706,14 @@ async function resumePendingVerifications(userId) {
                     updateVerificationStatus(analysis.type === 'warning' ? 'error' : analysis.type, analysis.statusHTML);
                     showToast(analysis.message, analysis.type === 'warning' ? 'warning' : 'error', 8000);
                 }
-            ).catch((err) => {
+            ).then((res) => {
+                if (res && !res.success && res.error) {
+                    const analysis = analyzeError(res.error, (pending.lockData && pending.lockData.amount) || 0, res.blockchainAmount);
+                    updateVerificationStatus(analysis.type === 'warning' ? 'error' : analysis.type, analysis.statusHTML);
+                    if (container) container.innerHTML = '';
+                } else if (res && res.alreadyCredited && container) container.innerHTML = '';
+                return res;
+            }).catch((err) => {
                 console.error(`Resume pending error for ${pending.txHash}:`, err);
                 return { success: false, error: err.message };
             })
@@ -866,11 +931,8 @@ function attachFormHandler(user) {
 // STALE LOCK CLEANUP (only while the page is visible)
 // ============================================================
 function startCleanupTimer() {
+    // v5: locks live on the server now — nothing to clean in the browser
     stopCleanupTimer();
-    staleCleanupInterval = setInterval(() => {
-        if (document.hidden) return;
-        realCleanupStaleLocks(currentUid).catch((err) => console.warn('Periodic cleanup error:', err));
-    }, 5 * 60 * 1000);
 }
 function stopCleanupTimer() {
     if (staleCleanupInterval) { clearInterval(staleCleanupInterval); staleCleanupInterval = null; }
@@ -896,8 +958,6 @@ onAuthStateChanged(auth, async (user) => {
     currentUid = user.uid;
 
     try {
-        try { await realCleanupStaleLocks(user.uid); } catch (err) { console.warn('cleanupStaleLocks warning:', err); }
-        startCleanupTimer();
 
         // Small reads only (no full user download)
         const [banned, name, level1, depositWallet, uidField] = await Promise.all([
@@ -931,11 +991,7 @@ onAuthStateChanged(auth, async (user) => {
         attachFormHandler(user);
         listenToBalance(user.uid);
         loadRecentDeposits(user.uid);
-        await resumePendingVerifications(user.uid);
-        // A verification interrupted by a refresh can be resumed once its old
-        // heartbeat expires (about 45 seconds) - check again automatically.
-        setTimeout(() => { if (!document.hidden) resumePendingVerifications(user.uid); },
-            (WALLET_CONFIG.LOCK_HEARTBEAT_TIMEOUT || 45000) + 5000);
+        resumePendingVerifications(user.uid);
     } catch (error) {
         console.error('Error loading deposit page:', error);
         started = false;
