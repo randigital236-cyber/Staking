@@ -43,6 +43,19 @@
 //    (the full list is on transactions.html). Nothing else changed.
 // v13.2: Welcome chips show "Day N" (as the old dashboard), days since the
 //    ID was created and days since the first package (India date).
+// v14 (7 Dec 2026): CLOUD FUNCTIONS
+//    - Daily release now runs on the SERVER (function claimRelease).
+//      The page only checks (with data it already has) whether something
+//      is due, then asks the server. Same IDs (rel_/relp_<pkg>_<day>),
+//      same amounts — nothing changes for the user.
+//    - Unfinished referral commissions are finished by the SERVER
+//      (function retryCommission). Same IDs (comm_<pkg>_L<n>), never twice.
+//    - The page no longer writes wallets / packages / commissions itself.
+// v15 (8 Dec 2026): 6 MONTHS FIXED PACKAGE
+//    - A Fixed package (releaseType 'fixed') has no daily release. On its
+//      maturity day (maturityDate, India date) the page asks the server
+//      (claimRelease) and ALL its RND is released at once to the RND Wallet.
+//    - The release banner shows "Fixed: X RND unlocks on <date>".
 // v13.3: "Total Stake" is now added up from the user's packages (active +
 //    completed, refunded/cancelled not counted) — exactly like the Invoice
 //    page. Before, it showed the stored totalStake field, which was too low
@@ -56,6 +69,7 @@ import {
     query, orderByChild, orderByKey, equalTo, limitToLast, limitToFirst,
     startAt, endAt, increment
 } from "firebase/database";
+import { getFunctions, httpsCallable } from "firebase/functions";
 
 // ============================================================
 // FIREBASE CONFIG (unchanged)
@@ -74,6 +88,7 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
+const fns = getFunctions(app, 'asia-southeast1');
 
 const DOMAIN = "https://staking.randigital.in";
 const REGISTER_URL = `${DOMAIN}/register.html`;
@@ -430,6 +445,14 @@ function computeRelease(pkgs, userLastKey, today) {
             anyChange = true;
             continue;
         }
+        if (pkg.releaseType === 'fixed') {
+            // 6 Months Fixed: nothing until the maturity day, then everything (same as the server)
+            if (!isDateKey(pkg.maturityDate) || today < pkg.maturityDate) continue;
+            changes[key] = { complete: true, amount: remaining, today: remaining, pending: 0, days: 1, left: 0, fixed: true };
+            total = round8(total + remaining);
+            anyChange = true;
+            continue;
+        }
         if (daily <= 0) continue;
 
         const base = packageBaseKey(pkg, userLastKey, today);
@@ -452,82 +475,24 @@ async function processDailyRelease(uid) {
     if (releaseInProgress) return false;
     releaseInProgress = true;
     const today = todayKey();
-    let releasedNow = 0;
-
     try {
-        // Cheap pre-check with data we already have
+        // Cheap check with data we already have — call the server only when something is due
         const pre = computeRelease(packages, profile.lastReleaseDate, today);
         if (!pre.anyChange) return false;
 
-        const result = await runTransaction(ref(db, `users/${uid}`), (cur) => {
-            if (!cur) return cur; // empty cache → SDK retries with server data
-
-            const plan = computeRelease(cur.packages || {}, cur.lastReleaseDate, today);
-            releasedNow = 0;
-            if (!plan.anyChange) return; // already done (other tab/device) → abort
-            releasedNow = plan.total;
-
-            const now = serverNow();
-            const pkgs = cur.packages || {};
-            const txs = cur.transactions || {};
-
-            for (const [key, ch] of Object.entries(plan.changes)) {
-                const pkg = pkgs[key];
-                if (!pkg) continue;
-
-                if (ch.amount > 0) {
-                    pkg.remainingRND = round8(num(pkg.remainingRND) - ch.amount);
-                    pkg.releasedRND = round8(num(pkg.releasedRND) + ch.amount);
-                    pkg.lastReleaseDate = today;
-
-                    const relId = `rel_${key}_${today}`;
-                    if (!txs[relId]) {
-                        txs[relId] = {
-                            type: 'daily_release', amount: ch.today, currency: 'RND',
-                            packageId: key, planName: pkg.planName || 'Package',
-                            timestamp: now, date: today, status: 'completed', txId: relId,
-                            description: `Daily release of ${ch.today.toFixed(4)} RND`
-                        };
-                    }
-                    if (ch.pending > 0) {
-                        const penId = `relp_${key}_${today}`;
-                        if (!txs[penId]) {
-                            txs[penId] = {
-                                type: 'pending_release', amount: ch.pending, currency: 'RND',
-                                packageId: key, planName: pkg.planName || 'Package',
-                                timestamp: now, date: today, status: 'completed', txId: penId,
-                                daysCount: ch.days - 1,
-                                description: `Pending release of ${ch.pending.toFixed(4)} RND for ${ch.days - 1} day(s)`
-                            };
-                        }
-                    }
-                }
-                if (ch.complete || num(pkg.remainingRND) <= 0) {
-                    pkg.remainingRND = 0;
-                    pkg.status = 'completed';
-                    pkg.completedDate = pkg.completedDate || today;
-                }
-            }
-
-            if (plan.total > 0) {
-                cur.rndWallet = round8(num(cur.rndWallet) + plan.total);
-                cur.lockedRND = Math.max(0, round8(num(cur.lockedRND) - plan.total));
-                cur.totalReleased = round8(num(cur.totalReleased) + plan.total);
-            }
-            cur.lastReleaseDate = today;
-            cur.packages = pkgs;
-            cur.transactions = txs;
-            return cur;
-        });
-
-        if (result.committed && result.snapshot.exists()) {
-            const data = result.snapshot.val();
-            packages = data.packages || {};
-            for (const f of PROFILE_FIELDS) if (data[f] !== undefined) profile[f] = data[f];
-            if (releasedNow > 0) showToast(`Daily release credited: +${fmtRnd(releasedNow)} RND`, 'success');
-            return true;
+        const res = await httpsCallable(fns, 'claimRelease')({});
+        const released = num(res.data && res.data.released);
+        const fixedDue = Object.values(pre.changes).filter((c) => c.fixed).reduce((a, c) => round8(a + c.amount), 0);
+        // Fresh package data (released / remaining / status) for the stats
+        const [pk, last] = await Promise.all([readSmall(`users/${uid}/packages`), readSmall(`users/${uid}/lastReleaseDate`)]);
+        packages = pk || {};
+        profile.lastReleaseDate = last;
+        if (released > 0) {
+            showToast(fixedDue > 0 && released + 1e-6 >= fixedDue
+                ? `🎉 Fixed package matured: +${fmtRnd(released)} RND released to your RND Wallet`
+                : `Daily release credited: +${fmtRnd(released)} RND`, 'success');
         }
-        return false;
+        return released > 0;
     } catch (err) {
         console.error('Daily release error (will retry next visit):', err);
         return false;
@@ -537,217 +502,10 @@ async function processDailyRelease(uid) {
 }
 
 // ============================================================
-// REFERRAL COMMISSION RETRY (for packages whose commission did not finish)
+// REFERRAL COMMISSION RETRY (server: function retryCommission)
+// For packages whose commission did not finish. The server uses the same
+// fixed IDs (comm_<package>_L<level>), so a level is never paid twice.
 // ============================================================
-
-// Resolves a referral identifier to a uid with small reads.
-// Returns uid or null (= genuinely not found). Throws on network errors.
-async function resolveUid(identifier) {
-    const id = String(identifier || '').trim();
-    if (!id) return null;
-    const candidates = [id];
-    if (id.toUpperCase() !== id) candidates.push(id.toUpperCase());
-
-    const exists = async (uid) => {
-        if (!isValidFirebaseKey(uid)) return false;
-        const [a, b, c] = await Promise.all([
-            readSmall(`users/${uid}/referralCode`), readSmall(`users/${uid}/uid`), readSmall(`users/${uid}/email`)
-        ]);
-        return a !== null || b !== null || c !== null;
-    };
-
-    // 1. uid (current codes are uids)
-    if (await exists(id)) return id;
-
-    // 2. index nodes
-    for (const c of candidates) {
-        if (!isValidFirebaseKey(c)) continue;
-        const [byCode, byName] = await Promise.all([readSmall(`referralCodes/${c}`), readSmall(`usernames/${c}`)]);
-        for (const m of [byCode, byName]) if (typeof m === 'string' && await exists(m)) return m;
-    }
-
-    // 3. indexed queries (rules have .indexOn referralCode / username)
-    const usersRef = ref(db, 'users');
-    for (const c of candidates) {
-        const s = await get(query(usersRef, orderByChild('referralCode'), equalTo(c), limitToFirst(1)));
-        if (s.exists()) return Object.keys(s.val())[0];
-    }
-    const s2 = await get(query(usersRef, orderByChild('username'), equalTo(id), limitToFirst(1)));
-    if (s2.exists()) return Object.keys(s2.val())[0];
-
-    // 4. old short codes = first characters of the sponsor's uid
-    if (id.length >= 6 && id.length < 20 && isValidFirebaseKey(id)) {
-        const s3 = await get(query(usersRef, orderByKey(), startAt(id), endAt(id + ''), limitToFirst(2)));
-        if (s3.exists()) {
-            const keys = Object.keys(s3.val()).filter((k) => k.startsWith(id));
-            if (keys.length === 1) return keys[0];
-            if (keys.length > 1) console.warn('Ambiguous short referral code:', id, keys);
-        }
-    }
-
-    // 5. last resort: full record exists under this key
-    if (isValidFirebaseKey(id)) {
-        const full = await get(ref(db, `users/${id}`));
-        if (full.exists()) return id;
-    }
-    return null;
-}
-
-// Was this level already paid? (new txId check + old history check)
-async function commissionAlreadyPaid(sponsorUid, commTxId, buyerUid, packageId, level) {
-    const tx = await readSmall(`users/${sponsorUid}/transactions/${commTxId}`);
-    if (tx !== null) return true;
-    const snap = await get(query(ref(db, `users/${sponsorUid}/commissionHistory`), orderByChild('packageId'), equalTo(packageId)));
-    if (!snap.exists()) return false;
-    let found = false;
-    snap.forEach((c) => {
-        const h = c.val() || {};
-        if (h.txId === commTxId ||
-            (h.type === 'referral_commission' && h.fromUid === buyerUid && h.packageId === packageId && Number(h.level) === level)) {
-            found = true;
-            return true;
-        }
-        return false;
-    });
-    return found;
-}
-
-async function processReferralCommission(buyerUid, packageId) {
-    const pkgRef = ref(db, `users/${buyerUid}/packages/${packageId}`);
-    const claimToken = 'clm_' + randomId();
-    let claimed = false;
-
-    try {
-        // STEP 1: claim lock on the package (prevents two tabs processing together)
-        const claim = await runTransaction(pkgRef, (pkg) => {
-            if (!pkg) return pkg;
-            if (pkg.commissionProcessed === true) return;
-            if (pkg.status !== 'active' && pkg.status !== 'completed') return;
-            if (pkg.commissionProcessing === true && (serverNow() - num(pkg.commissionProcessingAt)) < COMMISSION_STALE_MS) return;
-            pkg.commissionProcessing = true;
-            pkg.commissionProcessingAt = serverNow();
-            pkg.commissionClaimToken = claimToken;
-            return pkg;
-        });
-        if (!claim.committed) return null;
-        const claimedPkg = claim.snapshot.val();
-        if (!claimedPkg || claimedPkg.commissionClaimToken !== claimToken) return null;
-        claimed = true;
-
-        const packageAmount = round2(claimedPkg.usdtAmount);
-        const rate = num(claimedPkg.rndPriceAtTime) || rndPrice;
-        if (packageAmount <= 0) {
-            await finalizeCommission(pkgRef, claimToken, [], 'Package amount is zero');
-            return true;
-        }
-
-        // STEP 2: buyer info (small reads)
-        const [buyerRef, buyerName, buyerCode] = await Promise.all([
-            readSmall(`users/${buyerUid}/referredBy`),
-            readSmall(`users/${buyerUid}/username`),
-            readSmall(`users/${buyerUid}/referralCode`)
-        ]);
-        const fromUserName = buyerName || buyerCode || buyerUid;
-
-        // STEP 3: walk the upline
-        let currentRef = typeof buyerRef === 'string' ? buyerRef : '';
-        let level = 1;
-        const visited = new Set([buyerUid]);
-        const paidIds = [];
-        let note = '';
-
-        while (currentRef && level <= COMMISSION_LEVELS.length) {
-            const sponsorUid = await resolveUid(currentRef); // throws on network error → retry later
-            if (!sponsorUid) {
-                note = `Referrer not found at level ${level}: ${currentRef}`;
-                console.warn('⚠️', note);
-                break;
-            }
-            if (visited.has(sponsorUid)) {
-                note = `Loop detected at level ${level}`;
-                console.warn('⚠️', note);
-                break;
-            }
-            visited.add(sponsorUid);
-
-            const lvl = level;
-            const percent = COMMISSION_LEVELS[lvl - 1].percent;
-            const amount = round2(packageAmount * percent);
-            const commTxId = `comm_${packageId}_L${lvl}`;
-
-            if (amount > 0) {
-                const paid = await commissionAlreadyPaid(sponsorUid, commTxId, buyerUid, packageId, lvl);
-                if (!paid) {
-                    const now = serverNow();
-                    const base = `users/${sponsorUid}`;
-                    const histKey = `c${now}_${packageId}_L${lvl}`;
-                    const record = {
-                        type: 'referral_commission', amount, currency: 'USDT', level: lvl, percent: percent * 100,
-                        fromUser: fromUserName, fromUid: buyerUid, packageId, rate,
-                        timestamp: now, date: todayKey(), status: 'completed', txId: commTxId
-                    };
-                    // ONE atomic write: either everything is saved or nothing is.
-                    await update(ref(db), {
-                        [`${base}/transactions/${commTxId}`]: record,
-                        [`${base}/commissionHistory/${histKey}`]: { ...record, description: `${percent * 100}% from Level ${lvl}` },
-                        [`${base}/referralWallet`]: increment(amount),
-                        [`${base}/referralEarnings`]: increment(amount),
-                        [`${base}/totalReferralCommission`]: increment(amount),
-                        [`${base}/level${lvl}Earnings`]: increment(amount),
-                        [`${base}/teamBusiness`]: increment(packageAmount)
-                    });
-                    // Verify it really reached the server
-                    const check = await readSmall(`${base}/transactions/${commTxId}`);
-                    if (check === null) throw new Error(`Commission write not confirmed (level ${lvl})`);
-                }
-                paidIds.push(commTxId);
-            }
-
-            const nextRef = await readSmall(`users/${sponsorUid}/referredBy`);
-            currentRef = typeof nextRef === 'string' ? nextRef : '';
-            level++;
-        }
-
-        // STEP 4: mark processed only after every level is done or classified
-        await finalizeCommission(pkgRef, claimToken, paidIds, note);
-        console.log('✅ Commission processed for', packageId, '| levels:', paidIds.length);
-        return true;
-    } catch (err) {
-        console.error('❌ Commission error (will retry on next visit):', err);
-        if (claimed) {
-            try {
-                await runTransaction(pkgRef, (pkg) => {
-                    if (!pkg) return pkg;
-                    if (pkg.commissionClaimToken !== claimToken) return;
-                    pkg.commissionProcessing = false;
-                    pkg.commissionClaimToken = null;
-                    pkg.commissionLastError = String(err && err.message || err).slice(0, 200);
-                    pkg.commissionLastErrorAt = serverNow();
-                    return pkg;
-                });
-            } catch (_) { /* stale lock expires after 2 minutes anyway */ }
-        }
-        return null;
-    }
-}
-
-async function finalizeCommission(pkgRef, claimToken, paidIds, note) {
-    const res = await runTransaction(pkgRef, (pkg) => {
-        if (!pkg) return pkg;
-        if (pkg.commissionClaimToken && pkg.commissionClaimToken !== claimToken) return;
-        pkg.commissionProcessed = true;
-        pkg.commissionProcessedAt = serverNow();
-        pkg.commissionProcessing = false;
-        pkg.commissionTxIds = paidIds;
-        pkg.commissionClaimToken = null;
-        pkg.commissionPartial = false;
-        pkg.commissionStatus = note ? 'chain_ended' : 'completed';
-        if (note) pkg.commissionNote = note;
-        return pkg;
-    });
-    if (!res.committed) console.warn('⚠️ Commission finalize not committed');
-}
-
 async function runPendingCommissions(uid) {
     if (commissionInProgress) return;
     commissionInProgress = true;
@@ -759,7 +517,7 @@ async function runPendingCommissions(uid) {
                 !(p.commissionProcessing === true && (now - num(p.commissionProcessingAt)) < COMMISSION_STALE_MS))
             .map(([k]) => k);
         for (const key of pending) {
-            await processReferralCommission(uid, key);
+            await httpsCallable(fns, 'retryCommission')({ packageId: key });
         }
     } catch (err) {
         console.warn('Commission queue error:', err);
@@ -776,12 +534,20 @@ const pkgAmount = (pkg) => num(pkg.totalAmount ?? pkg.usdtAmount);
 
 function calculateStats() {
     let locked = 0, daily = 0, active = 0, stake = 0, released = 0, invested = 0, counted = 0;
+    let fixedLocked = 0, nextUnlock = '', nextUnlockRND = 0;
     for (const pkg of Object.values(packages || {})) {
         if (!pkg || typeof pkg !== 'object') continue;
         const st = String(pkg.status || '').toLowerCase();
         if (pkg.status === 'active') {
             locked += num(pkg.remainingRND);
             daily += num(pkg.dailyRelease);
+            if (pkg.releaseType === 'fixed') {
+                fixedLocked += num(pkg.remainingRND);
+                if (isDateKey(pkg.maturityDate)) {
+                    if (!nextUnlock || pkg.maturityDate < nextUnlock) { nextUnlock = pkg.maturityDate; nextUnlockRND = num(pkg.remainingRND); }
+                    else if (pkg.maturityDate === nextUnlock) nextUnlockRND += num(pkg.remainingRND);
+                }
+            }
             active++;
             stake += pkgAmount(pkg);
         }
@@ -796,7 +562,8 @@ function calculateStats() {
         totalLockedRND: round8(locked), totalDailyRelease: round8(daily), activePackages: active,
         activeStake: round2(stake), totalInvested: round2(invested), countedPackages: counted,
         totalReleasedFromPackages: round8(released),
-        totalPackages: Object.keys(packages || {}).length
+        totalPackages: Object.keys(packages || {}).length,
+        fixedLocked: round8(fixedLocked), nextUnlock, nextUnlockRND: round8(nextUnlockRND)
     };
 }
 
@@ -991,6 +758,7 @@ function renderDashboard(uid) {
         <span class="rb-note"><i class="bi bi-info-circle"></i>Fixed daily release, credited every day (India time) until each package completes.</span>
         <span>Daily Release: <strong id="releaseWalletInfo">${fmtRnd(stats.totalDailyRelease)} RND</strong></span>
         <span>Locked: <strong id="lockedRNDInfo">${fmtRnd(lockedRnd)} RND</strong></span>
+        ${stats.fixedLocked > 0 ? `<span title="6 Months Fixed: all RND is released on the unlock day"><i class="bi bi-lock-fill" style="color:#38bdf8"></i> Fixed: <strong id="fixedInfo">${fmtRnd(stats.nextUnlockRND)} RND unlocks on ${escapeHtml(stats.nextUnlock ? new Date(stats.nextUnlock + 'T00:00:00+05:30').toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: RELEASE_TIMEZONE }) : '—')}</strong></span>` : ''}
       </div>
 
       <!-- QUICK ACTIONS -->
