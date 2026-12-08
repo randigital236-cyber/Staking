@@ -38,6 +38,20 @@
 //   so a package is never counted twice (also blocked by Firebase Rules).
 // - If the write fails (network), it is retried the next time the buyer
 //   opens this page. Nothing else in the purchase flow was changed.
+//
+// v4 (8 Dec 2026): CLOUD FUNCTIONS
+// - The purchase is done by the SERVER (function buyPackage): balance check,
+//   wallet debit, package, transaction, locked RND, royalty business and
+//   the 5-level referral commission — all on the server. The page only
+//   sends: plan, amount, payment method and a request ID (a retry of the
+//   same attempt can never buy twice).
+// - Same plans, same numbers, same design, same history.
+//
+// v5 (8 Dec 2026): 6 MONTHS FIXED PACKAGE
+// - New 4th plan "6 Months Fixed": 40% bonus, minimum $10, no maximum.
+//   All RND stays locked 180 days, then 100% is released in one go to the
+//   RND Wallet (the server does it — plan id 'fixed6').
+// - Package History shows "Fixed", the unlock date and the days left.
 // ============================================================
 
 import { initializeApp } from "firebase/app";
@@ -46,6 +60,7 @@ import {
     getDatabase, ref, get, update, runTransaction, onValue,
     query, orderByChild, orderByKey, equalTo, limitToFirst, startAt, endAt, increment
 } from "firebase/database";
+import { getFunctions, httpsCallable } from "firebase/functions";
 
 // ============================================================
 // FIREBASE CONFIG (unchanged)
@@ -64,6 +79,7 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
+const fns = getFunctions(app, 'asia-southeast1');
 
 // ============================================================
 // PLANS (unchanged)
@@ -71,7 +87,9 @@ const db = getDatabase(app);
 const PLANS = [
     { id: '6months',  name: '6 Months Plan',  days: 180, bonus: 25,  minAmount: 10,  css: 'p6' },
     { id: '12months', name: '12 Months Plan', days: 365, bonus: 60,  minAmount: 100, css: 'p12' },
-    { id: '18months', name: '18 Months Plan', days: 540, bonus: 100, minAmount: 200, css: 'p18' }
+    { id: '18months', name: '18 Months Plan', days: 540, bonus: 100, minAmount: 200, css: 'p18' },
+    // v5: FIXED — locked 180 days, then ALL RND released at once (server: plan 'fixed6')
+    { id: 'fixed6',   name: '6 Months Fixed', days: 180, bonus: 40,  minAmount: 10,  css: 'pfx', fixed: true }
 ];
 
 // ============================================================
@@ -143,41 +161,6 @@ function randomId() {
     return Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
 }
 function serverNow() { return Date.now() + serverOffset; }
-// ============================================================
-// DIAMOND ROYALTY — company business counter (v3.1)
-// ============================================================
-const ROYALTY_TRACK_START = Date.UTC(2026, 11, 5, 18, 30); // 6 Dec 2026 00:00 India time
-function dayKeyOf(ts) {
-    return new Intl.DateTimeFormat('en-CA', { timeZone: TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ts));
-}
-function needsRoyaltyCount(pkg) {
-    if (!pkg || typeof pkg !== 'object' || pkg.royaltyCounted) return false;
-    const st = String(pkg.status || '').toLowerCase();
-    if ((st !== 'active' && st !== 'completed') || pkg.refunded === true) return false;
-    const t = num(pkg.purchaseDate || pkg.timestamp);
-    return t >= ROYALTY_TRACK_START && num(pkg.usdtAmount) > 0;
-}
-async function countRoyaltyBusiness(uid, pkgId) {
-    const pkg = packages && packages[pkgId];
-    if (!needsRoyaltyCount(pkg)) return;
-    const day = dayKeyOf(num(pkg.purchaseDate || pkg.timestamp));
-    try {
-        await update(ref(db), {
-            [`users/${uid}/packages/${pkgId}/royaltyCounted`]: day,
-            [`royalty/days/${day}/business`]: increment(num(pkg.usdtAmount)),
-            [`royalty/days/${day}/lastUid`]: uid,
-            [`royalty/days/${day}/lastPkg`]: pkgId
-        });
-        if (packages[pkgId]) packages[pkgId].royaltyCounted = day;
-    } catch (err) {
-        console.warn('Royalty business count will be retried on the next visit:', err && err.message);
-    }
-}
-async function countPendingRoyalty(uid) {
-    const ids = Object.keys(packages || {}).filter((k) => needsRoyaltyCount(packages[k])).slice(0, 5);
-    for (const id of ids) await countRoyaltyBusiness(uid, id);
-}
-
 function todayKey() {
     return new Intl.DateTimeFormat('en-CA', { timeZone: TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(serverNow()));
 }
@@ -239,6 +222,21 @@ async function fetchRate() {
     return v > 0;
 }
 
+// Fixed plan: unlock date (India date, same as the server: today + 180 days)
+function unlockDateText(fromTs, days) {
+    return new Date(num(fromTs) + days * 86400000).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' });
+}
+function fixedUnlockText(p) {
+    if (p.maturityDate && /^\d{4}-\d{2}-\d{2}$/.test(p.maturityDate)) {
+        return new Date(p.maturityDate + 'T00:00:00+05:30').toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' });
+    }
+    return unlockDateText(p.purchaseDate || p.timestamp, num(p.planDays) || 180);
+}
+function fixedDaysLeft(p) {
+    const end = p.maturityDate ? Date.parse(p.maturityDate + 'T00:00:00+05:30') : num(p.purchaseDate || p.timestamp) + (num(p.planDays) || 180) * 86400000;
+    return Math.max(0, Math.ceil((end - Date.now()) / 86400000));
+}
+
 // ============================================================
 // STAKING CALCULATION (unchanged formula)
 // ============================================================
@@ -249,7 +247,7 @@ function calculateStaking(usdtAmount, price, plan) {
     const baseRND = round8(usdtAmount / price);
     const bonusRND = round8(baseRND * (plan.bonus / 100));
     const totalRND = round8(baseRND + bonusRND);
-    const dailyRelease = round8(totalRND / plan.days);
+    const dailyRelease = plan.fixed ? 0 : round8(totalRND / plan.days);
     return { baseRND, bonusRND, totalRND, dailyRelease };
 }
 
@@ -308,340 +306,26 @@ onValue(ref(db, '.info/connected'), (snap) => {
 });
 
 // ============================================================
-// REFERRAL COMMISSION (same code as dashboard.js v13)
-// ============================================================
-// Resolves a referral identifier to a uid with small reads.
-// Returns uid or null (= genuinely not found). Throws on network errors.
-async function resolveUid(identifier) {
-    const id = String(identifier || '').trim();
-    if (!id) return null;
-    const candidates = [id];
-    if (id.toUpperCase() !== id) candidates.push(id.toUpperCase());
-
-    const exists = async (uid) => {
-        if (!isValidFirebaseKey(uid)) return false;
-        const [a, b, c] = await Promise.all([
-            readSmall(`users/${uid}/referralCode`), readSmall(`users/${uid}/uid`), readSmall(`users/${uid}/email`)
-        ]);
-        return a !== null || b !== null || c !== null;
-    };
-
-    // 1. uid (current codes are uids)
-    if (await exists(id)) return id;
-
-    // 2. index nodes
-    for (const c of candidates) {
-        if (!isValidFirebaseKey(c)) continue;
-        const [byCode, byName] = await Promise.all([readSmall(`referralCodes/${c}`), readSmall(`usernames/${c}`)]);
-        for (const m of [byCode, byName]) if (typeof m === 'string' && await exists(m)) return m;
-    }
-
-    // 3. indexed queries (rules have .indexOn referralCode / username)
-    const usersRef = ref(db, 'users');
-    for (const c of candidates) {
-        const s = await get(query(usersRef, orderByChild('referralCode'), equalTo(c), limitToFirst(1)));
-        if (s.exists()) return Object.keys(s.val())[0];
-    }
-    const s2 = await get(query(usersRef, orderByChild('username'), equalTo(id), limitToFirst(1)));
-    if (s2.exists()) return Object.keys(s2.val())[0];
-
-    // 4. old short codes = first characters of the sponsor's uid
-    if (id.length >= 6 && id.length < 20 && isValidFirebaseKey(id)) {
-        const s3 = await get(query(usersRef, orderByKey(), startAt(id), endAt(id + ''), limitToFirst(2)));
-        if (s3.exists()) {
-            const keys = Object.keys(s3.val()).filter((k) => k.startsWith(id));
-            if (keys.length === 1) return keys[0];
-            if (keys.length > 1) console.warn('Ambiguous short referral code:', id, keys);
-        }
-    }
-
-    // 5. last resort: full record exists under this key
-    if (isValidFirebaseKey(id)) {
-        const full = await get(ref(db, `users/${id}`));
-        if (full.exists()) return id;
-    }
-    return null;
-}
-
-// Was this level already paid? (new txId check + old history check)
-async function commissionAlreadyPaid(sponsorUid, commTxId, buyerUid, packageId, level) {
-    const tx = await readSmall(`users/${sponsorUid}/transactions/${commTxId}`);
-    if (tx !== null) return true;
-    const snap = await get(query(ref(db, `users/${sponsorUid}/commissionHistory`), orderByChild('packageId'), equalTo(packageId)));
-    if (!snap.exists()) return false;
-    let found = false;
-    snap.forEach((c) => {
-        const h = c.val() || {};
-        if (h.txId === commTxId ||
-            (h.type === 'referral_commission' && h.fromUid === buyerUid && h.packageId === packageId && Number(h.level) === level)) {
-            found = true;
-            return true;
-        }
-        return false;
-    });
-    return found;
-}
-
-async function processReferralCommission(buyerUid, packageId) {
-    const pkgRef = ref(db, `users/${buyerUid}/packages/${packageId}`);
-    const claimToken = 'clm_' + randomId();
-    let claimed = false;
-
-    try {
-        // STEP 1: claim lock on the package (prevents two tabs processing together)
-        const claim = await runTransaction(pkgRef, (pkg) => {
-            if (!pkg) return pkg;
-            if (pkg.commissionProcessed === true) return;
-            if (pkg.status !== 'active' && pkg.status !== 'completed') return;
-            if (pkg.commissionProcessing === true && (serverNow() - num(pkg.commissionProcessingAt)) < COMMISSION_STALE_MS) return;
-            pkg.commissionProcessing = true;
-            pkg.commissionProcessingAt = serverNow();
-            pkg.commissionClaimToken = claimToken;
-            return pkg;
-        });
-        if (!claim.committed) return null;
-        const claimedPkg = claim.snapshot.val();
-        if (!claimedPkg || claimedPkg.commissionClaimToken !== claimToken) return null;
-        claimed = true;
-
-        const packageAmount = round2(claimedPkg.usdtAmount);
-        const rate = num(claimedPkg.rndPriceAtTime) || rndPrice;
-        if (packageAmount <= 0) {
-            await finalizeCommission(pkgRef, claimToken, [], 'Package amount is zero');
-            return true;
-        }
-
-        // STEP 2: buyer info (small reads)
-        const [buyerRef, buyerName, buyerCode] = await Promise.all([
-            readSmall(`users/${buyerUid}/referredBy`),
-            readSmall(`users/${buyerUid}/username`),
-            readSmall(`users/${buyerUid}/referralCode`)
-        ]);
-        const fromUserName = buyerName || buyerCode || buyerUid;
-
-        // STEP 3: walk the upline
-        let currentRef = typeof buyerRef === 'string' ? buyerRef : '';
-        let level = 1;
-        const visited = new Set([buyerUid]);
-        const paidIds = [];
-        let note = '';
-
-        while (currentRef && level <= COMMISSION_LEVELS.length) {
-            const sponsorUid = await resolveUid(currentRef); // throws on network error → retry later
-            if (!sponsorUid) {
-                note = `Referrer not found at level ${level}: ${currentRef}`;
-                console.warn('⚠️', note);
-                break;
-            }
-            if (visited.has(sponsorUid)) {
-                note = `Loop detected at level ${level}`;
-                console.warn('⚠️', note);
-                break;
-            }
-            visited.add(sponsorUid);
-
-            const lvl = level;
-            const percent = COMMISSION_LEVELS[lvl - 1].percent;
-            const amount = round2(packageAmount * percent);
-            const commTxId = `comm_${packageId}_L${lvl}`;
-
-            if (amount > 0) {
-                const paid = await commissionAlreadyPaid(sponsorUid, commTxId, buyerUid, packageId, lvl);
-                if (!paid) {
-                    const now = serverNow();
-                    const base = `users/${sponsorUid}`;
-                    const histKey = `c${now}_${packageId}_L${lvl}`;
-                    const record = {
-                        type: 'referral_commission', amount, currency: 'USDT', level: lvl, percent: percent * 100,
-                        fromUser: fromUserName, fromUid: buyerUid, packageId, rate,
-                        timestamp: now, date: todayKey(), status: 'completed', txId: commTxId
-                    };
-                    // ONE atomic write: either everything is saved or nothing is.
-                    await update(ref(db), {
-                        [`${base}/transactions/${commTxId}`]: record,
-                        [`${base}/commissionHistory/${histKey}`]: { ...record, description: `${percent * 100}% from Level ${lvl}` },
-                        [`${base}/referralWallet`]: increment(amount),
-                        [`${base}/referralEarnings`]: increment(amount),
-                        [`${base}/totalReferralCommission`]: increment(amount),
-                        [`${base}/level${lvl}Earnings`]: increment(amount),
-                        [`${base}/teamBusiness`]: increment(packageAmount)
-                    });
-                    // Verify it really reached the server
-                    const check = await readSmall(`${base}/transactions/${commTxId}`);
-                    if (check === null) throw new Error(`Commission write not confirmed (level ${lvl})`);
-                }
-                paidIds.push(commTxId);
-            }
-
-            const nextRef = await readSmall(`users/${sponsorUid}/referredBy`);
-            currentRef = typeof nextRef === 'string' ? nextRef : '';
-            level++;
-        }
-
-        // STEP 4: mark processed only after every level is done or classified
-        await finalizeCommission(pkgRef, claimToken, paidIds, note);
-        console.log('✅ Commission processed for', packageId, '| levels:', paidIds.length);
-        return true;
-    } catch (err) {
-        console.error('❌ Commission error (will retry on next visit):', err);
-        if (claimed) {
-            try {
-                await runTransaction(pkgRef, (pkg) => {
-                    if (!pkg) return pkg;
-                    if (pkg.commissionClaimToken !== claimToken) return;
-                    pkg.commissionProcessing = false;
-                    pkg.commissionClaimToken = null;
-                    pkg.commissionLastError = String(err && err.message || err).slice(0, 200);
-                    pkg.commissionLastErrorAt = serverNow();
-                    return pkg;
-                });
-            } catch (_) { /* stale lock expires after 2 minutes anyway */ }
-        }
-        return null;
-    }
-}
-
-async function finalizeCommission(pkgRef, claimToken, paidIds, note) {
-    const res = await runTransaction(pkgRef, (pkg) => {
-        if (!pkg) return pkg;
-        if (pkg.commissionClaimToken && pkg.commissionClaimToken !== claimToken) return;
-        pkg.commissionProcessed = true;
-        pkg.commissionProcessedAt = serverNow();
-        pkg.commissionProcessing = false;
-        pkg.commissionTxIds = paidIds;
-        pkg.commissionClaimToken = null;
-        pkg.commissionPartial = false;
-        pkg.commissionStatus = note ? 'chain_ended' : 'completed';
-        if (note) pkg.commissionNote = note;
-        return pkg;
-    });
-    if (!res.committed) console.warn('⚠️ Commission finalize not committed');
-}
-
-
-// ============================================================
 // ATOMIC PURCHASE
 // ============================================================
 async function processAtomicPurchase(uid, plan, amount, methodKey, staking, price, att) {
-    const method = PAYMENT_METHODS[methodKey];
-    if (!method) return { success: false, error: 'Invalid payment method.' };
-
-    const pay = splitPayment(amount, methodKey);
-    const paidTotal = round2(pay.depositWallet + pay.referralWallet + pay.swapWallet);
-    if (paidTotal !== round2(amount)) return { success: false, error: 'Payment split error. Please try again.' };
-    if (pay.swapWallet > round2(amount / 2) + 0.001) return { success: false, error: 'Swap Wallet can pay at most 50%.' };
-
-    const packageId = att.packageId;
-    const txId = att.txId;
-    let abort = null;
-
-    const result = await runTransaction(ref(db, `users/${uid}`), (cur) => {
-        abort = null;
-        if (!cur) return cur; // empty cache → SDK retries with server data
-
-        if (cur.banned === true || cur.banned === 'true') { abort = { error: 'Your account has been banned.' }; return; }
-
-        const pkgs = cur.packages || {};
-        if (pkgs[packageId]) { abort = { already: true }; return; } // this exact purchase is already saved
-
-        // Duplicate guard: same plan + same amount within 10 seconds
-        const now = serverNow();
-        for (const k of Object.keys(pkgs)) {
-            const p = pkgs[k];
-            if (p && p.planId === plan.id && Math.abs(num(p.usdtAmount) - amount) < 0.01 &&
-                Math.abs(num(p.timestamp) - now) < DUPLICATE_WINDOW_MS) {
-                abort = { error: 'Duplicate purchase detected. Please wait a few seconds and check your package history.' };
-                return;
-            }
-        }
-
-        // Verify EVERY required wallet first
-        for (const w of PAY_WALLETS) {
-            const need = pay[w];
-            if (need <= 0) continue;
-            const bal = round2(cur[w]);
-            if (bal + 1e-9 < need) {
-                abort = { error: 'insufficient', wallet: w, balance: bal, needed: need };
-                return;
-            }
-        }
-
-        // Deduct (never below zero)
-        for (const w of PAY_WALLETS) {
-            if (pay[w] > 0) cur[w] = Math.max(0, round2(round2(cur[w]) - pay[w]));
-        }
-
-        const today = todayKey();
-        pkgs[packageId] = {
-            planId: plan.id,
-            planName: plan.name,
-            usdtAmount: round2(amount),
-            totalAmount: round2(amount),
-            depositWalletPaid: pay.depositWallet,
-            referralWalletPaid: pay.referralWallet,
-            swapWalletPaid: pay.swapWallet,
-            paymentMethod: methodKey,
-            totalRND: staking.totalRND,
-            remainingRND: staking.totalRND,
-            releasedRND: 0,
-            dailyRelease: staking.dailyRelease,
-            planDays: plan.days,
-            bonusPercent: plan.bonus,
-            status: 'active',
-            purchaseDate: now,
-            timestamp: now,
-            lastReleaseDate: today, // first release = tomorrow
-            rndPriceAtTime: price,
-            txId: txId,
-            commissionProcessed: false
-        };
-        cur.packages = pkgs;
-        cur.lockedRND = round8(num(cur.lockedRND) + staking.totalRND);
-        cur.totalStake = round2(num(cur.totalStake) + amount);
-
-        const paidFrom = PAY_WALLETS.filter((w) => pay[w] > 0)
-            .map((w) => `${WALLET_INFO[w].name} $${pay[w].toFixed(2)}`).join(' + ');
-        const txs = cur.transactions || {};
-        txs[txId] = {
-            type: 'package',
-            packageId,
-            amount: round2(amount),
-            currency: 'USDT',
-            totalAmount: round2(amount),
-            depositWalletPaid: pay.depositWallet,
-            referralWalletPaid: pay.referralWallet,
-            swapWalletPaid: pay.swapWallet,
-            paymentMethod: methodKey,
-            rndReceived: staking.totalRND,
-            planName: plan.name,
-            dailyRelease: staking.dailyRelease,
-            planDays: plan.days,
-            bonusPercent: plan.bonus,
-            rate: price,
-            timestamp: now,
-            date: today,
-            status: 'completed',
-            txId,
-            description: `Purchased ${plan.name} - ${staking.totalRND.toFixed(2)} RND locked (paid: ${paidFrom})`
-        };
-        cur.transactions = txs;
-        return cur;
-    });
-
-    if (result.committed) {
-        const data = result.snapshot.val() || {};
-        if (data.packages && data.packages[packageId]) {
-            packages = data.packages;
-            PAY_WALLETS.forEach((w) => { wallets[w] = round2(data[w]); });
-            return { success: true, packageId, pay };
-        }
-        return { success: false, error: 'Purchase could not be verified. Please check Package History before trying again.' };
+    if (!PAYMENT_METHODS[methodKey]) return { success: false, error: 'Invalid payment method.' };
+    let r;
+    try {
+        r = (await httpsCallable(fns, 'buyPackage', { timeout: 70000 })({ planId: plan.id, amount: round2(amount), method: methodKey, requestId: att.requestId })).data || {};
+    } catch (err) {
+        console.error('buyPackage call failed:', err);
+        const code = String(err && (err.code || '') || '');
+        if (code.includes('aborted')) return { success: false, error: err.message || 'Another request is still running. Please wait a few seconds.' };
+        if (code.includes('permission-denied')) return { success: false, error: 'Your account has been banned.' };
+        throw new Error('Network problem');
     }
-    if (abort && abort.already) return { success: true, packageId, pay, already: true };
-    if (abort && abort.error === 'insufficient') {
-        return { success: false, error: `Insufficient ${WALLET_INFO[abort.wallet].name} balance. You have ${fmtUsd(abort.balance)}, need ${fmtUsd(abort.needed)}.` };
-    }
-    return { success: false, error: (abort && abort.error) || 'Purchase was cancelled. No balance was deducted.' };
+    if (!r.ok) return { success: false, error: r.error || 'Purchase failed. No balance was deducted.' };
+    // fresh data from the server's write
+    const [pk, ...w] = await Promise.all([readSmall(`users/${uid}/packages`), ...PAY_WALLETS.map((k) => readSmall(`users/${uid}/${k}`))]);
+    packages = pk || {};
+    PAY_WALLETS.forEach((k, i) => { wallets[k] = round2(w[i]); });
+    return { success: true, packageId: r.packageId, already: !!r.already, pay: r.pay, totalRND: r.totalRND, dailyRelease: r.dailyRelease };
 }
 
 // ============================================================
@@ -690,7 +374,11 @@ function breakdownHtml(v, forConfirm) {
     }
     if (v.staking && v.staking.totalRND > 0) {
         rows.push(`<div class="bp-row rnd"><span class="k">You will receive</span><span class="v">${fmtRnd(v.staking.totalRND, 2)}<small>${fmtRnd(v.staking.baseRND, 2)} + ${selectedPlan.bonus}% bonus</small></span></div>`);
-        rows.push(`<div class="bp-row rnd"><span class="k">Daily release</span><span class="v">${fmtRnd(v.staking.dailyRelease)}<small>for ${selectedPlan.days} days, from tomorrow</small></span></div>`);
+        if (selectedPlan.fixed) {
+            rows.push(`<div class="bp-row rnd"><span class="k">Release</span><span class="v">All on ${escapeHtml(unlockDateText(Date.now(), selectedPlan.days))}<small>locked ${selectedPlan.days} days, then 100% to RND Wallet</small></span></div>`);
+        } else {
+            rows.push(`<div class="bp-row rnd"><span class="k">Daily release</span><span class="v">${fmtRnd(v.staking.dailyRelease)}<small>for ${selectedPlan.days} days, from tomorrow</small></span></div>`);
+        }
     }
     rows.push(`<div class="bp-row total"><span class="k">Total payment</span><span class="v">${v.amount > 0 ? fmtUsd(v.amount) : '—'}</span></div>`);
     return rows.join('');
@@ -762,6 +450,9 @@ function packageCardHtml(p) {
     const remaining = num(p.remainingRND);
     const progress = total > 0 ? Math.min(100, released / total * 100) : 0;
     const active = p.status === 'active';
+    const isFixed = p.releaseType === 'fixed';
+    const daysLeft = isFixed ? fixedDaysLeft(p) : 0;
+    const lockPct = isFixed ? (active ? Math.min(100, Math.max(0, (1 - daysLeft / (num(p.planDays) || 180)) * 100)) : 100) : 0;
     const paid = [];
     if (num(p.depositWalletPaid) > 0) paid.push(`Deposit ${fmtUsd(p.depositWalletPaid)}`);
     if (num(p.referralWalletPaid) > 0) paid.push(`Referral ${fmtUsd(p.referralWalletPaid)}`);
@@ -773,11 +464,15 @@ function packageCardHtml(p) {
             <div class="pkg-name">${escapeHtml(p.planName || 'Package')}</div>
             <div class="pkg-date">${escapeHtml(formatDateTime(p.purchaseDate || p.timestamp))}</div>
             <span class="pkg-status ${active ? 'active' : 'completed'}"><i class="bi ${active ? 'bi-play-circle' : 'bi-check-circle'}"></i>${active ? 'Active' : 'Completed'}</span>
+            ${isFixed ? `<span class="pkg-status fixed"><i class="bi bi-lock-fill"></i>Fixed</span>` : ''}
           </div>
           <div class="pkg-amount">${fmtUsd(p.usdtAmount)}<small>${fmtRnd(total, 2)}</small></div>
         </div>
-        <div class="pkg-progress" title="${progress.toFixed(1)}% released"><i style="width:${progress.toFixed(2)}%"></i></div>
+        ${isFixed
+            ? `<div class="pkg-progress fixed" title="${lockPct.toFixed(1)}% of lock time passed"><i style="width:${lockPct.toFixed(2)}%"></i></div>`
+            : `<div class="pkg-progress" title="${progress.toFixed(1)}% released"><i style="width:${progress.toFixed(2)}%"></i></div>`}
         <div class="pkg-meta">
+          ${isFixed && active ? `<span>Unlocks <b>${escapeHtml(fixedUnlockText(p))}</b></span><span><b>${daysLeft}</b> day${daysLeft === 1 ? '' : 's'} left</span>` : ''}
           <span>Released <b>${fmtRnd(released, 2)}</b> (${progress.toFixed(1)}%)</span>
           ${remaining > 0 ? `<span>Remaining <b>${fmtRnd(remaining, 2)}</b></span>` : ''}
           ${p.dailyRelease ? `<span>Daily <b>${fmtRnd(p.dailyRelease)}</b></span>` : ''}
@@ -826,13 +521,18 @@ function renderPage() {
                 <span class="pc-name">${escapeHtml(plan.name)}</span>
                 <span class="pc-bonus">${plan.bonus}%<small>bonus</small></span>
                 <span class="pc-min">Minimum <b>$${plan.minAmount}</b> • ${plan.days} days</span>
+                ${plan.fixed ? '<span class="pc-new">NEW</span>' : ''}
                 <ul>
                   <li><i class="bi bi-check-circle-fill"></i>${plan.bonus}% bonus RND</li>
+                  ${plan.fixed ? `
+                  <li><i class="bi bi-check-circle-fill"></i>Locked ${plan.days} days</li>
+                  <li><i class="bi bi-check-circle-fill"></i>100% released on day ${plan.days}</li>
+                  <li><i class="bi bi-check-circle-fill"></i>Then swap to USDT or withdraw RND</li>` : `
                   <li><i class="bi bi-check-circle-fill"></i>Fixed daily release</li>
                   <li><i class="bi bi-check-circle-fill"></i>${plan.days} days lock</li>
-                  <li><i class="bi bi-check-circle-fill"></i>Pending release support</li>
+                  <li><i class="bi bi-check-circle-fill"></i>Pending release support</li>`}
                 </ul>
-                <span class="pc-example">$${plan.minAmount} → <b>${fmtRnd(ex.totalRND, 2)}</b> • Daily <b>${fmtRnd(ex.dailyRelease)}</b></span>
+                <span class="pc-example">$${plan.minAmount} → <b>${fmtRnd(ex.totalRND, 2)}</b> • ${plan.fixed ? `All on day <b>${plan.days}</b>` : `Daily <b>${fmtRnd(ex.dailyRelease)}</b>`}</span>
               </button>`;
           }).join('')}
         </div>
@@ -902,7 +602,7 @@ function selectPlan(planId) {
     }
     const qa = $('quickAmounts');
     if (qa) {
-        const amounts = [plan.minAmount, plan.minAmount * 2, plan.minAmount * 5, plan.minAmount * 10];
+        const amounts = plan.fixed ? [10, 100, 500, 1000] : [plan.minAmount, plan.minAmount * 2, plan.minAmount * 5, plan.minAmount * 10];
         qa.innerHTML = amounts.map((a) => `<button type="button" data-amt="${a}">$${a}</button>`).join('');
         qa.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
             input.value = b.dataset.amt;
@@ -966,7 +666,7 @@ async function confirmPurchase() {
         // One ID per purchase attempt: a retry of the same attempt can never create a second package
         const key = `${selectedPlan.id}|${v.amount}|${selectedMethod}`;
         if (!attempt || attempt.key !== key) {
-            attempt = { key, packageId: 'pkg_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10), txId: 'tx_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10) };
+            attempt = { key, requestId: Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 12) };
         }
 
         const staking = calculateStaking(v.amount, rndPrice, selectedPlan);
@@ -979,20 +679,12 @@ async function confirmPurchase() {
         }
 
         closeConfirm();
-        const doneAttempt = attempt;
         attempt = null;
-        showToast(`${selectedPlan.name} purchased! ${fmtRnd(staking.totalRND, 2)} locked. Daily release ${fmtRnd(staking.dailyRelease)} starts tomorrow.`, 'success');
+        showToast(selectedPlan.fixed
+            ? `${selectedPlan.name} purchased! ${fmtRnd(staking.totalRND, 2)} locked till ${unlockDateText(Date.now(), selectedPlan.days)}, then fully released.`
+            : `${selectedPlan.name} purchased! ${fmtRnd(staking.totalRND, 2)} locked. Daily release ${fmtRnd(staking.dailyRelease)} starts tomorrow.`, 'success');
 
-        // Commission (same safe method as dashboard; dashboard retries if this is interrupted)
-        try {
-            await processReferralCommission(currentUserId, res.packageId || doneAttempt.packageId);
-        } catch (err) {
-            console.warn('Commission will be retried by the dashboard:', err);
-        }
-
-        // Diamond Royalty: add this package to today's company business (once)
-        await countRoyaltyBusiness(currentUserId, res.packageId || doneAttempt.packageId);
-
+        // Commission + royalty business were done by the server in the same request
         historyShown = HISTORY_PAGE;
         renderHistory();
         renderWallets();
@@ -1083,9 +775,8 @@ onAuthStateChanged(auth, async (user) => {
 
         renderPage();
         attachLive(user.uid);
-        countPendingRoyalty(user.uid); // retry any package not yet added to royalty business
 
-        // Pre-select a plan from ?plan=6months / 12months / 18months
+        // Pre-select a plan from ?plan=6months / 12months / 18months / fixed6
         const pre = new URLSearchParams(location.search).get('plan');
         if (pre && PLANS.some((p) => p.id === pre)) selectPlan(pre);
     } catch (error) {
