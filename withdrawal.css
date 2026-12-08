@@ -125,3 +125,16 @@
   .wd-item{flex-direction:column}
   .wd-modal-actions{grid-template-columns:1fr}
 }
+
+/* ====== v11: Auto Pay / closed wallet ====== */
+.wd-option.closed{opacity:.55}
+.wd-option.closed .o-fee{background:var(--rnd-red-soft);color:var(--rnd-red)}
+.wd-closed,.wd-instant{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-radius:12px;font-size:.84rem;line-height:1.45;margin-bottom:12px}
+.wd-closed{background:var(--rnd-red-soft);color:#fecaca;border:1px solid rgba(248,113,113,.25)}
+.wd-closed i{color:var(--rnd-red);margin-top:2px}
+.wd-closed a{color:#fff;font-weight:700;margin-left:4px}
+.wd-instant{background:var(--rnd-gold-soft);color:#fde68a;border:1px solid rgba(251,191,36,.25)}
+.wd-instant i{color:var(--rnd-gold);margin-top:2px}
+.wd-rules li.auto i{color:var(--rnd-gold)}
+.wd-tx{display:inline-flex;align-items:center;gap:5px;margin-top:6px;font-size:.76rem;color:#60a5fa;text-decoration:none}
+.wd-tx:hover{text-decoration:underline}
