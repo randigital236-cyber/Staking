@@ -33,11 +33,16 @@
 //     (claim flag + one atomic write, same as rank rewards).
 //   - Company business per day comes from royalty/days (buy-package.js v3.1).
 //   - Direct referrals are read ONLY for Diamond users (no extra cost for others).
+// v13 (8 Dec 2026): CLOUD FUNCTIONS — rank rewards and the Diamond Royalty
+//   are credited by the SERVER (function claimRankRewards): same rules,
+//   same IDs (rank_<rank>, royalty_<YYYY-MM>), same claim flags, so nothing
+//   is ever paid twice. The page only shows the progress and the live pool.
 // ============================================================
 
 import { initializeApp } from "firebase/app";
 import { getAuth, onAuthStateChanged, signOut } from "firebase/auth";
 import { getDatabase, ref, get, onValue, update, runTransaction, increment, query, orderByKey, startAt, endAt } from "firebase/database";
+import { getFunctions, httpsCallable } from "firebase/functions";
 import { RANK_LEVELS, calcPackageInvestment, rankByBusiness, rankStatus, STATE_LABELS } from "./rank-config.js?v=20261203";
 
 // ============================================================
@@ -56,6 +61,7 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
+const fns = getFunctions(app, 'asia-southeast1');
 
 const TIMEZONE = 'Asia/Kolkata';
 const CLAIM_STALE_MS = 2 * 60 * 1000;
@@ -170,120 +176,48 @@ function initServerOffset() {
 }
 
 // ============================================================
-// CLAIM + CREDIT (duplicate-proof)
+// RANK REWARDS — done by the SERVER (Cloud Function claimRankRewards)
+// The server checks Team Business + own package investment again,
+// credits each reward once (same IDs rank_<rank>, same claim flags)
+// and also pays any finished-month Diamond Royalty.
 // ============================================================
-async function claimOneRank(uid, lvl) {
-    const flagRef = ref(db, `users/${uid}/_rankRewardsClaimed/${lvl.key}`);
-    const token = randomToken();
-    let outcome = null;
+const askedKeys = new Set();       // ranks already sent to the server on this visit
+let royaltyAsked = false;          // royalty asked once per visit
 
-    const res = await runTransaction(flagRef, (cur) => {
-        outcome = null;
-        if (cur === true) { outcome = 'already'; return; }
-        if (cur && typeof cur === 'object' && cur.token && (serverNow() - num(cur.at)) < CLAIM_STALE_MS) {
-            outcome = 'busy'; return;
-        }
-        return { token, at: serverNow(), status: 'claiming' };
-    });
-
-    const now = serverNow();
-    const today = todayKey();
-    const baseRecord = {
-        rank: lvl.rank,
-        rankKey: lvl.key,
-        requiredBusiness: lvl.minBusiness,
-        requiredPackage: lvl.minPackage,
-        rewardAmount: lvl.reward,
-        teamBusinessAtReward: teamBusiness,
-        packageInvestmentAtReward: packageInvestment.total,
-        creditedAt: now,
-        creditedDate: today,
-        status: 'completed'
-    };
-
-    if (!res.committed) {
-        if (outcome === 'already' && !isCompleted(lvl.key)) {
-            // Paid earlier but the rankRewards record is missing → repair the record only (no money)
-            await update(ref(db), {
-                [`rankRewards/${uid}/${lvl.key}`]: { ...baseRecord, transactionId: 'repaired_' + now, source: 'repair_system' }
-            });
-        }
-        return null;
-    }
-
-    const txId = `rank_${lvl.key}`;
-    try {
-        // Safety: if this exact reward transaction already exists, only finish the flags
-        const existing = await get(ref(db, `users/${uid}/transactions/${txId}`));
-        if (existing.exists()) {
-            await update(ref(db), {
-                [`users/${uid}/_rankRewardsClaimed/${lvl.key}`]: true,
-                [`rankRewards/${uid}/${lvl.key}`]: { ...baseRecord, transactionId: txId, source: 'repair_system' }
-            });
-            return null;
-        }
-
-        // ONE atomic write: wallet + transaction + record + flag
-        await update(ref(db), {
-            [`users/${uid}/depositWallet`]: increment(lvl.reward),
-            [`users/${uid}/transactions/${txId}`]: {
-                type: 'rank_reward',
-                rank: lvl.rank,
-                rankKey: lvl.key,
-                amount: lvl.reward,
-                currency: 'USDT',
-                wallet: 'depositWallet',
-                requiredTeamBusiness: lvl.minBusiness,
-                requiredPackageInvestment: lvl.minPackage,
-                teamBusinessAtReward: teamBusiness,
-                packageInvestmentAtReward: packageInvestment.total,
-                timestamp: now,
-                date: today,
-                status: 'completed',
-                txId,
-                description: `🏆 ${lvl.rank} Rank Reward: $${lvl.reward} credited to Deposit Wallet`,
-                source: 'rank_reward_system_v10',
-                atomic: true
-            },
-            [`rankRewards/${uid}/${lvl.key}`]: { ...baseRecord, transactionId: txId, source: 'rank_reward_system_v10', atomic: true },
-            [`users/${uid}/_rankRewardsClaimed/${lvl.key}`]: true
-        });
-        return lvl;
-    } catch (err) {
-        // Release our claim so a later visit can retry (only if it is still ours)
-        try {
-            await runTransaction(flagRef, (cur) => (cur && typeof cur === 'object' && cur.token === token) ? null : undefined);
-        } catch (_) { /* claim expires after 2 minutes anyway */ }
-        throw err;
-    }
-}
-
-async function processEligible() {
+async function serverClaim() {
     if (processing || !currentUserId) return;
-    const pending = RANK_LEVELS.filter((l) => l.reward > 0 && !isCompleted(l.key) &&
-        rankStatus(l, teamBusiness, packageInvestment.total, false).state === 'eligible');
-    if (pending.length === 0) return;
     if (Date.now() - lastFailAt < 30000) return;
-
     processing = true;
-    const credited = [];
     try {
-        for (const lvl of pending) {
-            const done = await claimOneRank(currentUserId, lvl);
-            if (done) credited.push(done);
-        }
+        const r = (await httpsCallable(fns, 'claimRankRewards', { timeout: 130000 })({})).data || {};
+        const credited = Array.isArray(r.credited) ? r.credited : [];
+        const royalty = Array.isArray(r.royalty) ? r.royalty : [];
         if (credited.length) {
-            try { await update(ref(db), { [`users/${currentUserId}/rank`]: rankByBusiness(teamBusiness).rank }); } catch (_) { /* display only */ }
-            const total = credited.reduce((s, l) => s + l.reward, 0);
+            const total = credited.reduce((s, l) => s + num(l.reward), 0);
             showToast(`🏆 ${credited.map((l) => l.rank).join(', ')} reward ${money0(total)} credited to your Deposit Wallet!`, 'success');
+        }
+        if (royalty.length) {
+            const total = royalty.reduce((s, c) => s + num(c.amount), 0);
+            showToast(`💎 Diamond Royalty ${money(total)} credited to your Deposit Wallet!`, 'success');
+            ryStarted = true; ryData = null; loadRoyalty();
         }
     } catch (error) {
         console.error('Rank reward claim failed:', error);
         lastFailAt = Date.now();
-        showToast('Rank reward could not be credited right now. Nothing was changed. Please refresh in a moment.', 'error');
+        const code = String(error && error.code || '');
+        if (!code.includes('aborted')) showToast('Rank reward could not be credited right now. Nothing was changed. Please refresh in a moment.', 'error');
     } finally {
         processing = false;
     }
+}
+
+async function processEligible() {
+    if (!currentUserId) return;
+    const pending = RANK_LEVELS.filter((l) => l.reward > 0 && !isCompleted(l.key) &&
+        rankStatus(l, teamBusiness, packageInvestment.total, false).state === 'eligible' && !askedKeys.has(l.key));
+    if (pending.length === 0) return;
+    pending.forEach((l) => askedKeys.add(l.key));
+    await serverClaim();
 }
 
 // ============================================================
@@ -435,141 +369,12 @@ async function checkRoyaltyQualification(uid) {
     renderRoyalty();
 }
 
-// ---------- register (Diamond list used by everyone) ----------
-async function ensureDiamondRegistered() {
-    const rec = rewards[ROYALTY.rankKey];
-    if (!rec || !num(rec.creditedAt) || !ryData || ryData.error) return false;
-    if (ryData.diamonds.some((x) => x.uid === currentUserId)) return true;
-    await update(ref(db), {
-        [`royalty/diamonds/${currentUserId}`]: { since: num(rec.creditedAt), name: String(profile.name || '').slice(0, 60) }
-    });
-    ryData.diamonds.push({ uid: currentUserId, since: num(rec.creditedAt), sinceDay: dayKey(rec.creditedAt), name: profile.name || '' });
-    return true;
-}
-
-// ---------- settle a finished month (made once, by the first Diamond) ----------
-async function settleMonth(m) {
-    const have = ryData.months[m] && ryData.months[m].settlement;
-    if (have) return have;
-    if (serverNow() < monthEndTs(m) + ROYALTY.settleDelayMs) return null;
-
-    const last = lastDayOfMonth(m);
-    const candidates = ryData.diamonds.filter((x) => x.sinceDay < last);
-    const days = await readMonthDays(m);
-    const qualified = new Set();
-    for (const d of candidates) {
-        const st = await directsForMonth(d.uid, m);     // throws on network error → nothing saved
-        if (st.qualified) qualified.add(d.uid);
-    }
-    const r = splitMonth(days, candidates, qualified);
-    const q = {};
-    qualified.forEach((u) => { q[u] = true; });
-    const settlement = {
-        month: m, version: 1, percent: ROYALTY.percent,
-        business: r.business, countedBusiness: r.counted, pool: r.pool,
-        distributed: r.distributed, undistributed: round2(r.pool - r.distributed),
-        diamonds: candidates.length, qualifiedCount: qualified.size,
-        qualified: q, shares: r.shares,
-        computedAt: serverNow(), computedBy: currentUserId
-    };
-    const res = await runTransaction(ref(db, `royalty/months/${m}/settlement`), (cur) => (cur ? undefined : settlement));
-    const val = res.snapshot.val();
-    ryData.months[m] = { ...(ryData.months[m] || {}), settlement: val };
-    return val;
-}
-
-// ---------- credit my share (duplicate-proof, like rank rewards) ----------
-async function claimRoyalty(m, settlement) {
-    const uid = currentUserId;
-    const amount = num(settlement && settlement.shares && settlement.shares[uid]);
-    if (!(amount > 0)) return null;
-    if (ryData.months[m] && ryData.months[m].paid && ryData.months[m].paid[uid]) return null;
-
-    const flagRef = ref(db, `users/${uid}/_royaltyClaimed/${m}`);
-    const token = randomToken();
-    const res = await runTransaction(flagRef, (cur) => {
-        if (cur === true) return;
-        if (cur && typeof cur === 'object' && cur.token && (serverNow() - num(cur.at)) < CLAIM_STALE_MS) return;
-        return { token, at: serverNow(), status: 'claiming' };
-    });
-    if (!res.committed) return null;
-
-    const txId = `royalty_${m}`;
-    const now = serverNow();
-    const paidRec = { amount, at: now, txId };
-    try {
-        const existing = await get(ref(db, `users/${uid}/transactions/${txId}`));
-        if (existing.exists()) {
-            await update(ref(db), {
-                [`royalty/months/${m}/paid/${uid}`]: paidRec,
-                [`users/${uid}/_royaltyClaimed/${m}`]: true
-            });
-            return null;
-        }
-        await update(ref(db), {
-            [`users/${uid}/depositWallet`]: increment(amount),
-            [`users/${uid}/transactions/${txId}`]: {
-                type: 'rank_reward',
-                subType: 'diamond_royalty',
-                rank: 'Diamond Royalty',
-                rankKey: 'royalty',
-                month: m,
-                amount,
-                currency: 'USDT',
-                wallet: 'depositWallet',
-                royaltyPool: num(settlement.pool),
-                qualifiedDiamonds: num(settlement.qualifiedCount),
-                timestamp: now,
-                date: todayKey(),
-                status: 'completed',
-                txId,
-                description: `💎 Diamond Royalty ${monthNameOf(m)}: $${amount.toFixed(2)} credited to Deposit Wallet`,
-                source: 'diamond_royalty_v12',
-                atomic: true
-            },
-            [`royalty/months/${m}/paid/${uid}`]: paidRec,
-            [`users/${uid}/_royaltyClaimed/${m}`]: true
-        });
-        ryData.months[m] = { ...(ryData.months[m] || {}), paid: { ...((ryData.months[m] || {}).paid || {}), [uid]: paidRec } };
-        return { m, amount };
-    } catch (err) {
-        try {
-            await runTransaction(flagRef, (cur) => (cur && typeof cur === 'object' && cur.token === token) ? null : undefined);
-        } catch (_) { /* claim expires after 2 minutes anyway */ }
-        throw err;
-    }
-}
-
+// ---------- royalty payment: the SERVER settles finished months and pays ----------
 async function processRoyalty() {
-    if (ryBusy || !isDiamond() || !ryData || ryData.error) return;
-    if (Date.now() - ryFailAt < 30000) return;
-    ryBusy = true;
-    const credited = [];
-    try {
-        if (!(await ensureDiamondRegistered())) return;
-        const me = ryData.diamonds.find((x) => x.uid === currentUserId);
-        const current = monthKey(serverNow());
-        let m = monthKey(me.since);
-        const first = addMonths(current, -ROYALTY.maxBackMonths);
-        if (m < first) m = first;
-        for (; m < current; m = addMonths(m, 1)) {
-            const st = await settleMonth(m);
-            if (!st) continue;
-            const done = await claimRoyalty(m, st);
-            if (done) credited.push(done);
-        }
-        if (credited.length) {
-            const total = credited.reduce((s, c) => s + c.amount, 0);
-            showToast(`💎 Diamond Royalty ${money(total)} credited to your Deposit Wallet!`, 'success');
-        }
-    } catch (err) {
-        console.error('Royalty processing failed:', err);
-        ryFailAt = Date.now();
-        showToast('Royalty could not be processed right now. Nothing was changed. Please refresh in a moment.', 'error');
-    } finally {
-        ryBusy = false;
-        renderRoyalty();
-    }
+    if (royaltyAsked || !isDiamond() || !ryData || ryData.error) return;
+    royaltyAsked = true;
+    ryBusy = true; renderRoyalty();
+    try { await serverClaim(); } finally { ryBusy = false; renderRoyalty(); }
 }
 
 // ---------- render ----------
