@@ -1,5 +1,12 @@
 // ============================================================
-// RND STAKING - SWAP.JS (v3, 2026 redesign)
+// RND STAKING - SWAP.JS (v4, Cloud Functions)
+// ============================================================
+// v4 (8 Dec 2026): the swap is done by the SERVER (Cloud Function swapRnd).
+//   The server reads the live PancakeSwap rate itself (admin rate as
+//   fallback). If it moved more than 2% from the rate you saw, you are
+//   asked to confirm the new rate. RND debit + Swap Wallet credit + record
+//   in one write; the same request ID on a retry → never swapped twice.
+//   Same design, same rate display, same Swap Wallet.
 // ============================================================
 // NEW RULE: every swap credits the new SWAP WALLET (users/{uid}/swapWallet).
 // It no longer credits Deposit Wallet or Referral Wallet.
@@ -24,6 +31,7 @@
 import { initializeApp } from "firebase/app";
 import { getAuth, onAuthStateChanged, signOut } from "firebase/auth";
 import { getDatabase, ref, get, onValue, update, increment } from "firebase/database";
+import { getFunctions, httpsCallable } from "firebase/functions";
 import { ethers } from "https://cdn.jsdelivr.net/npm/ethers@5.7.2/dist/ethers.esm.min.js";
 
 // ============================================================
@@ -43,6 +51,7 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
+const fns = getFunctions(app, 'asia-southeast1');
 
 // ============================================================
 // CONSTANTS (contracts unchanged)
@@ -412,8 +421,9 @@ function openConfirm(p) {
     setText('cfReceive', fmtUsdt(p.usdt));
     const w = $('cfWarning');
     if (w) {
-        w.textContent = p.fallback ? 'Estimated admin rate (live rate unavailable).' : '';
-        w.style.display = p.fallback ? 'block' : 'none';
+        const msg = p.note || (p.fallback ? 'Estimated admin rate (live rate unavailable).' : '');
+        w.textContent = msg;
+        w.style.display = msg ? 'block' : 'none';
     }
     $('confirmModal')?.classList.add('open');
     $('cfConfirm')?.focus();
@@ -456,7 +466,7 @@ async function handleSwap() {
 }
 
 // ============================================================
-// STEP 2: EXECUTE (one atomic write)
+// STEP 2: EXECUTE — on the SERVER (Cloud Function swapRnd)
 // ============================================================
 async function executeSwap() {
     if (!pending || swapInProgress) return;
@@ -464,64 +474,59 @@ async function executeSwap() {
     swapInProgress = true;
     closeConfirm();
     refreshButtonState();
+    let keep = false;   // true → the confirm box opens again (same request ID)
 
     try {
-        // Fresh small reads (banned + current RND)
-        const [banned, rndNowRaw] = await Promise.all([
-            readSmall(`users/${currentUserId}/banned`),
-            readSmall(`users/${currentUserId}/rndWallet`)
-        ]);
-        if (banned === true || banned === 'true') {
-            showToast('Account banned.', 'error');
-            setTimeout(() => window.location.replace('login.html'), 1500);
+        let r;
+        try {
+            r = (await httpsCallable(fns, 'swapRnd', { timeout: 70000 })({ amount: p.amount, expectedRate: p.rate, requestId: p.txId })).data || {};
+        } catch (err) {
+            console.error('swapRnd error:', err);
+            const code = String(err && err.code || '');
+            if (code.includes('permission-denied')) {
+                showToast('Account banned.', 'error');
+                setTimeout(() => window.location.replace('login.html'), 1500);
+                return;
+            }
+            if (code.includes('aborted')) { showToast('Another request is still running. Please wait a few seconds.', 'warning'); return; }
+            // network / timeout: the server may have done it — confirming again uses the SAME request ID
+            p.note = 'Network problem. Press Confirm again — the swap will never happen twice.';
+            keep = true;
             return;
         }
-        if (num(rndNowRaw) + 1e-9 < p.amount) {
-            showToast('Insufficient RND balance.', 'error');
+
+        if (r.rateChanged && num(r.rate) > 0) {
+            // Live rate moved > 2% → show the new numbers and ask again
+            liveRate = num(r.rate);
+            rateReady = true; isFallbackRate = false; rateFetchedAt = Date.now();
+            p.rate = liveRate;
+            p.usdt = roundTo(p.amount * liveRate, 2);
+            p.fallback = false;
+            p.note = `The rate changed to $${liveRate.toFixed(4)}. Please confirm the new amount.`;
+            keep = true;
             return;
         }
+        if (!r.ok) { showToast(r.error || 'Swap failed. No balance was changed.', 'error'); return; }
 
-        const now = serverNow();
-        const base = `users/${currentUserId}`;
-        const record = {
-            type: 'swap',
-            from: 'rndWallet',
-            to: DEST_WALLET,
-            amount: p.usdt,
-            amountIn: p.amount,
-            currencyIn: 'RND',
-            amountOut: p.usdt,
-            currencyOut: DEST_CURRENCY,
-            currency: DEST_CURRENCY,
-            liveRate: p.rate,
-            swapRate: p.rate,
-            rateLocked: true,
-            rateSource: p.fallback ? 'fallback' : 'pancakeswap',
-            timestamp: now,
-            date: todayKey(),
-            status: 'completed',
-            txId: p.txId,
-            description: `Swapped ${p.amount.toFixed(4)} RND → ${p.usdt.toFixed(2)} USDT (Swap Wallet) at $${p.rate.toFixed(4)}`
-        };
-
-        // All three changes in ONE atomic write.
-        // The rules reject it completely if rndWallet would go below 0.
-        await update(ref(db), {
-            [`${base}/rndWallet`]: increment(-p.amount),
-            [`${base}/swapWallet`]: increment(p.usdt),
-            [`${base}/transactions/${p.txId}`]: record
-        });
-
-        showToast(`Swapped ${fmtRnd(p.amount)} → ${fmtUsdt(p.usdt)} to Swap Wallet`, 'success');
+        const usdt = num(r.usdt) || p.usdt;
+        showToast(r.already
+            ? 'This swap was already done. Nothing was swapped twice.'
+            : `Swapped ${fmtRnd(num(r.amountIn) || p.amount)} → ${fmtUsdt(usdt)} to Swap Wallet`, 'success');
         if ($('swapAmount')) $('swapAmount').value = '';
     } catch (err) {
         console.error('Swap error:', err);
-        const denied = err && /permission|denied/i.test(String(err.code || err.message));
-        showToast(denied ? 'Swap rejected: balance changed. Please check your RND balance and try again.' : 'Swap failed. No balance was changed. Please try again.', 'error');
+        showToast('Swap failed. No balance was changed. Please try again.', 'error');
     } finally {
         swapInProgress = false;
-        pending = null;
-        updateRatePreview();
+        if (keep) {
+            pending = p;
+            refreshButtonState();
+            updateRatePreview();
+            openConfirm(p);
+        } else {
+            pending = null;
+            updateRatePreview();
+        }
     }
 }
 
