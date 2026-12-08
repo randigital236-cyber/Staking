@@ -1,5 +1,18 @@
 // ============================================================
-// RND STAKING - REFERRALS.JS (v7 - 2026 redesign)
+// RND STAKING - REFERRALS.JS (v8)
+// ============================================================
+// v8 (8 Dec 2026):
+//   - Every team member now shows his BUSINESS:
+//       Own business  = his active + completed packages (refunded not
+//                       counted) — same way as the Dashboard / Invoice
+//       Team business = business of his whole team (teamBusiness)
+//       Directs       = how many people he joined himself
+//   - Each level shows its total business; members can be sorted by
+//     business and searched by name / email / ID (big teams).
+//   - Top card: Total Team Business (business of the whole team below you;
+//     your own packages are NOT included).
+//   - Commission History shows the member's NAME (no user ID).
+//   - Still READ ONLY — nothing is written to the database.
 // ============================================================
 // v7 (vs v6.1):
 //   - New design (same app shell as the dashboard).
@@ -67,7 +80,7 @@ const db = getDatabase(app);
 
 // Sirf ye chhote fields real-time sune jaate hain (poora user doc nahi)
 const SUMMARY_FIELDS = [
-    'referralCode', 'name', 'username', 'teamStructure', 'referralWallet',
+    'referralCode', 'name', 'username', 'teamStructure', 'referralWallet', 'teamBusiness',
     'level1Earnings', 'level2Earnings', 'level3Earnings', 'level4Earnings', 'level5Earnings'
 ];
 
@@ -82,6 +95,9 @@ let shellBuilt = false;
 let renderTimer = null;
 let lastEarningsSig = null;
 let activeLevel = 1;
+let sortMode = 'newest';   // 'newest' | 'business'
+let searchText = '';
+const nameCache = new Map(); // uid / username → name (commission history)
 let gen = 0; // refresh hone par purane async results ignore karne ke liye
 
 const levels = {};
@@ -99,6 +115,20 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => (
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const money = (v) => num(v).toFixed(2);
+const money0 = (v) => num(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+// Own business = active + completed packages, refunded / cancelled not counted (same as Dashboard)
+function ownBusinessOf(packages) {
+    let total = 0;
+    if (packages && typeof packages === 'object') {
+        for (const p of Object.values(packages)) {
+            if (!p || typeof p !== 'object') continue;
+            const st = String(p.status || '').toLowerCase();
+            if ((st === 'active' || st === 'completed') && p.refunded !== true) total += num(p.totalAmount ?? p.usdtAmount);
+        }
+    }
+    return Math.round(total * 100) / 100;
+}
 
 function showToast(message, type = 'success') {
     const container = $('toastContainer');
@@ -138,7 +168,7 @@ function getLevelCommission(stake, level) {
 }
 
 // ---------- sessionStorage cache ----------
-const cacheKey = (level) => `rnd_ref_${currentUserId}_L${level}`;
+const cacheKey = (level) => `rnd_ref8_${currentUserId}_L${level}`;
 
 function readCache(level) {
     try {
@@ -235,7 +265,10 @@ async function searchByReferredBy(code) {
             email: v.email || '',
             totalStake: num(v.totalStake),
             createdAt: v.createdAt || null,
-            referralCode: v.referralCode || child.key
+            referralCode: v.referralCode || child.key,
+            ownBusiness: ownBusinessOf(v.packages),
+            teamBusiness: num(v.teamBusiness),
+            directs: num(v.teamStructure && v.teamStructure.level1)
         });
     });
     return out;
@@ -254,17 +287,21 @@ async function fetchDirectReferrals(parent) {
     if (entries.length > 0 && entries.length >= num(l1)) {
         return runPool(entries, FETCH_CONCURRENCY, async ([key, v]) => {
             const id = v.uid || key;
-            const [stake, rc] = await Promise.all([
-                readSmall(`users/${id}/totalStake`),
+            const [pkgs, team, l1m, rc] = await Promise.all([
+                readSmall(`users/${id}/packages`).catch(() => null),
+                readSmall(`users/${id}/teamBusiness`).catch(() => 0),
+                readSmall(`users/${id}/teamStructure/level1`).catch(() => 0),
                 readSmall(`users/${id}/referralCode`)
             ]);
             return {
                 uid: id,
                 name: v.name || '',
                 email: v.email || '',
-                totalStake: num(stake),
                 createdAt: v.joinedAt || v.createdAt || null,
-                referralCode: rc || id
+                referralCode: rc || id,
+                ownBusiness: ownBusinessOf(pkgs),
+                teamBusiness: num(team),
+                directs: num(l1m)
             };
         });
     }
@@ -373,6 +410,7 @@ async function loadHistory(reset = false) {
 
         if (batch.length) {
             history.oldestKey = batch[0].key;
+            await resolveNames(batch);
             history.items.push(...batch.reverse()); // newest first
         }
         history.hasMore = batch.length === PAGE_SIZE;
@@ -384,6 +422,46 @@ async function loadHistory(reset = false) {
         history.loading = false;
         renderHistory();
     }
+}
+
+// ---------- names for the commission history (no user IDs shown) ----------
+async function nameFor(item) {
+    const keys = [item.fromUid, item.fromUser].filter((k) => typeof k === 'string' && k && !/[.#$\[\]\/]/.test(k));
+    for (const k of keys) {
+        if (nameCache.has(k)) return nameCache.get(k);
+    }
+    // 1) the member list we already loaded
+    for (const l of LEVELS) {
+        const m = levels[l].data.find((x) => keys.includes(x.uid) || keys.includes(x.referralCode));
+        if (m && m.name) { keys.forEach((k) => nameCache.set(k, m.name)); return m.name; }
+    }
+    // 2) users/{uid}/name  3) username → uid → name
+    let name = '';
+    for (const k of keys) {
+        try { name = await readSmall(`users/${k}/name`); } catch { name = ''; }
+        if (name) break;
+    }
+    if (!name && item.fromUser) {
+        try {
+            const uid = await readSmall(`usernames/${item.fromUser}`);
+            if (typeof uid === 'string' && uid) name = await readSmall(`users/${uid}/name`);
+        } catch { /* not found */ }
+    }
+    name = typeof name === 'string' && name.trim() ? name.trim() : '';
+    keys.forEach((k) => nameCache.set(k, name));
+    return name;
+}
+
+function pkgOf(item) {
+    if (num(item.packageAmount) > 0) return num(item.packageAmount);
+    const pct = num(item.percent);
+    return pct > 0 ? Math.round(num(item.amount) / (pct / 100) * 100) / 100 : 0;
+}
+
+async function resolveNames(batch) {
+    await runPool(batch, FETCH_CONCURRENCY, async (item) => {
+        try { item._name = await nameFor(item); } catch { item._name = ''; }
+    });
 }
 
 // ============================================================
@@ -445,6 +523,7 @@ function renderSummary() {
           <div class="rs"><div class="n">${d.counts[1]}</div><div class="l">Direct (L1)</div></div>
           <div class="rs gold"><div class="n">$${money(d.totalEarn)}</div><div class="l">Total earned</div></div>
           <div class="rs"><div class="n">$${money(summary.referralWallet)}</div><div class="l">Referral Wallet</div></div>
+          <div class="rs blue wide"><div class="n">$${money0(summary.teamBusiness)}</div><div class="l">Total Team Business <span class="rs-note">(your own packages not included)</span></div></div>
         </div>
       </section>
 
@@ -459,6 +538,17 @@ function renderSummary() {
             </div>`).join('')}
         </div>
       </section>`;
+}
+
+function levelBusiness(level) {
+    return levels[level].data.reduce((s, m) => s + num(m.ownBusiness), 0);
+}
+
+function filteredMembers(list) {
+    const q = searchText.trim().toLowerCase();
+    let out = q ? list.filter((m) => [m.name, m.email, m.uid, m.referralCode].some((x) => String(x || '').toLowerCase().includes(q))) : list.slice();
+    if (sortMode === 'business') out.sort((a, b) => (num(b.ownBusiness) + num(b.teamBusiness)) - (num(a.ownBusiness) + num(a.teamBusiness)));
+    return out;
 }
 
 function renderMembers() {
@@ -483,10 +573,19 @@ function renderMembers() {
         body = `<div class="ref-center"><i class="bi bi-people"></i>
                 <p>${activeLevel === 1 ? 'No referrals yet. Share your referral link to start earning!' : `No Level ${activeLevel} members yet.`}</p></div>`;
     } else {
-        const shown = st.data.slice(0, st.visible);
-        const remaining = st.data.length - shown.length;
+        const list = filteredMembers(st.data);
+        const shown = list.slice(0, st.visible);
+        const remaining = list.length - shown.length;
         const maskEmailNow = MASK_DOWNLINE_EMAIL && activeLevel > 1;
         body = `
+          <div class="member-tools">
+            <div class="m-search"><i class="bi bi-search"></i><input type="search" id="memberSearch" placeholder="Search name, email or ID" value="${esc(searchText)}" autocomplete="off"></div>
+            <div class="m-sort" role="group" aria-label="Sort members">
+              <button type="button" class="${sortMode === 'newest' ? 'on' : ''}" data-sort="newest">Newest</button>
+              <button type="button" class="${sortMode === 'business' ? 'on' : ''}" data-sort="business">Top business</button>
+            </div>
+          </div>
+          ${list.length === 0 ? `<div class="ref-center"><i class="bi bi-search"></i><p>No member matches "${esc(searchText)}".</p></div>` : ''}
           <div class="member-list">
             ${shown.map((r, i) => `
               <div class="member">
@@ -494,12 +593,13 @@ function renderMembers() {
                 <div class="m-main">
                   <div class="m-name">${esc(r.name || 'N/A')}</div>
                   <div class="m-sub">${esc(maskEmailNow ? maskEmail(r.email) : (r.email || 'N/A'))}</div>
-                  <div class="m-id" title="${esc(r.uid)}">ID: ${esc(r.uid)}</div>
+                  <div class="m-id" title="${esc(r.uid)}">ID: ${esc(r.uid)} • <i class="bi bi-person-plus"></i> ${num(r.directs)} direct${num(r.directs) === 1 ? '' : 's'}</div>
                 </div>
                 <div class="m-stats">
-                  <div class="m-stake">$${money(r.totalStake)}<small>stake</small></div>
-                  <div class="m-comm" style="color:${color}">≈ $${money(getLevelCommission(r.totalStake, activeLevel))}<small>est. commission</small></div>
-                  <div class="m-date">${formatDate(r.createdAt)}</div>
+                  <div class="m-stake">$${money0(r.ownBusiness)}<small>own business</small></div>
+                  <div class="m-team">$${money0(r.teamBusiness)}<small>team business</small></div>
+                  <div class="m-comm" style="color:${color}">≈ $${money(getLevelCommission(r.ownBusiness, activeLevel))}<small>your commission</small></div>
+                  <div class="m-date">Joined ${formatDate(r.createdAt)}</div>
                 </div>
               </div>`).join('')}
           </div>
@@ -514,7 +614,7 @@ function renderMembers() {
         </div>
         <div class="lvl-tabs" role="tablist">${tabs}</div>
         ${body}
-        <p class="hint"><i class="bi bi-info-circle"></i> "Est. commission" = member's total stake × level rate. Your real earnings are in Commission History below.</p>
+        <p class="hint"><i class="bi bi-info-circle"></i> Own business = the member's own packages. Team business = business of his whole team. "Your commission" is an estimate (own business × level rate) — your real earnings are in Commission History below.</p>
       </div>`;
 }
 
@@ -536,8 +636,8 @@ function renderHistory() {
                 <div class="hist-item">
                   <span class="hist-lvl" style="--c:${COLORS[lvl] || COLORS[1]}">L${esc(lvl)}</span>
                   <div class="hist-main">
-                    <div class="hist-user">${esc(item.fromUser || 'Unknown')}</div>
-                    <div class="hist-date">${formatDate(item.timestamp || item.date)}${item.packageId ? ` • ${esc(String(item.packageId).substring(0, 14))}` : ''}</div>
+                    <div class="hist-user">${esc(item._name || 'Team member')}</div>
+                    <div class="hist-date">Level ${esc(lvl)} • ${formatDate(item.timestamp || item.date)}${pkgOf(item) > 0 ? ` • package $${money0(pkgOf(item))}` : ''}</div>
                   </div>
                   <div class="hist-amt">+$${money(item.amount)}<small>${esc(num(item.percent))}%</small></div>
                 </div>`;
@@ -630,6 +730,18 @@ function showSkeleton() {
 // EVENTS (delegation - ek hi listener)
 // ============================================================
 function setupEvents() {
+    let searchTimer = null;
+    $('referralContent').addEventListener('input', (e) => {
+        if (e.target.id !== 'memberSearch') return;
+        searchText = e.target.value;
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => {
+            levels[activeLevel].visible = MEMBERS_PAGE;
+            renderMembers();
+            const inp = $('memberSearch');
+            if (inp) { inp.focus(); const n = inp.value.length; inp.setSelectionRange(n, n); }
+        }, 200);
+    });
     $('referralContent').addEventListener('click', async (e) => {
         const copyBtn = e.target.closest('[data-copy]');
         if (copyBtn) {
@@ -653,7 +765,10 @@ function setupEvents() {
         }
 
         const tab = e.target.closest('[data-level]');
-        if (tab) { showLevel(Number(tab.dataset.level)); return; }
+        if (tab) { searchText = ''; showLevel(Number(tab.dataset.level)); return; }
+
+        const sortBtn = e.target.closest('[data-sort]');
+        if (sortBtn) { sortMode = sortBtn.dataset.sort; levels[activeLevel].visible = MEMBERS_PAGE; renderMembers(); return; }
 
         const actionEl = e.target.closest('[data-action]');
         if (!actionEl) return;
