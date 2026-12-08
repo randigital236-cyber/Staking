@@ -1,5 +1,20 @@
 // ============================================================
-// 🔥 WITHDRAWAL PAGE LOGIC - RND STAKING (v10 - 2026 redesign + fees)
+// 🔥 WITHDRAWAL PAGE LOGIC - RND STAKING (v11 - Cloud Functions + Auto Pay)
+// ============================================================
+// v11 (8 Dec 2026):
+//   [SERVER] The withdrawal is done by the Cloud Function withdrawRequest:
+//            balance check, withdrawal password check (5 wrong → 10 min
+//            lock), wallet debit, records — all on the server. A retry with
+//            the same request ID never withdraws twice.
+//   [AUTO PAY] Small withdrawals (admin setting, default ≤50 USDT / ≤50 RND
+//            per day) can be paid from the company hot wallet when the admin
+//            switches Auto Pay ON. The page does NOT mention Auto Pay to users:
+//            it always says "within 2 to 24 hours" and shows "Approved".
+//   [SECURITY] If you logged in more than ~13 minutes ago, the password box
+//            also asks your ACCOUNT (login) password once (the server needs
+//            a fresh login for every withdrawal).
+//   [ADMIN]  A wallet closed by the admin (e.g. RND) shows "Closed".
+//   Same design, same fees, same minimums, same history, same saved address.
 // ============================================================
 // v10 (vs v9.2):
 //   [NEW] Automatic withdrawal fees (owner's rules, one config below):
@@ -42,6 +57,7 @@ import {
     getDatabase, ref, get, set, update, push, runTransaction, remove,
     query, orderByKey, limitToLast, onValue
 } from "firebase/database";
+import { getFunctions, httpsCallable } from "firebase/functions";
 
 // ============================================================
 // 🔥 FIREBASE CONFIG
@@ -60,6 +76,9 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
+const fns = getFunctions(app, 'asia-southeast1');
+const BSCSCAN_TX = 'https://bscscan.com/tx/';
+const FRESH_LOGIN_MS = 13 * 60 * 1000;   // server allows 15 min — ask a little earlier
 
 // ============================================================
 // 🔥 CONSTANTS
@@ -100,6 +119,8 @@ const state = {
 };
 
 let isSubmitting = false;
+let wdSettings = { autoPay: false, limitUSDT: 50, limitRND: 50, enabled: { rndWallet: true, referralWallet: true, swapWallet: true }, closedMessage: '' };
+let currentAttempt = null;   // { key, requestId } — same request ID when the same withdrawal is retried
 let pendingSummaryHtml = '';
 let addressChangeMode = false;
 let savedAddress = '';
@@ -248,6 +269,7 @@ function attachPasswordEyeToggles() {
     const pairs = [
         ['withdrawPasswordInput', 'toggleWdPwd1'],
         ['withdrawPasswordConfirm', 'toggleWdPwd2'],
+        ['withdrawAccountPassword', 'toggleWdAcc'],
         ['fpAccountPassword', 'toggleFpAcc'],
         ['fpNewPassword', 'toggleFpNew'],
         ['fpConfirmPassword', 'toggleFpConfirm']
@@ -699,124 +721,83 @@ async function reconcileActiveWithdrawal(uid) {
 }
 
 // ============================================================
-// 🔥 RUN ONE WITHDRAWAL (called only after password verified)
+// 🔥 RUN ONE WITHDRAWAL — on the SERVER (Cloud Function withdrawRequest)
+// Returns { done:true } or { retry:true, error, needReauth, noPassword }
+// (retry = keep the password box open and show the error)
 // ============================================================
-async function runWithdrawal(user, { walletType, amount, address, cfg, saveAddr }) {
+async function loginIsFresh() {
+    try {
+        const r = await auth.currentUser.getIdTokenResult();
+        const t = Date.parse(r.authTime);
+        return Number.isFinite(t) && Date.now() - t < FRESH_LOGIN_MS;
+    } catch (e) { return false; }
+}
+
+function shortHash(h) { return h ? String(h).slice(0, 10) + '…' + String(h).slice(-6) : ''; }
+
+async function runWithdrawal(user, { walletType, amount, address, cfg, saveAddr, password }) {
     const uid = user.uid;
-    const requestId = generateRequestId();
-    const withdrawalId = 'wd_' + Date.now() + '_' + randomId(8);
-    const adminKey = push(ref(db, 'withdrawals')).key;
-    const createdAt = Date.now();
+    const key = `${walletType}|${amount}|${address}`;
+    if (!currentAttempt || currentAttempt.key !== key) currentAttempt = { key, requestId: generateRequestId() };
+    const requestId = currentAttempt.requestId;
     const fee = calcFee(walletType, amount);
-    let lockAcquired = false;
 
-    // ---- Stage 1: lock + slot (nothing debited yet) ----
-    let balanceBefore = 0;
+    let r;
     try {
-        lockAcquired = await acquireWithdrawalLock(uid, requestId);
-        if (!lockAcquired) {
-            showToast('Withdrawal already processing. Please wait.', 'warning');
-            return;
-        }
-
-        balanceBefore = await withTimeout(getBalance(uid, walletType));
-        if (balanceBefore < amount) {
-            await releaseLock(uid);
-            showToast(`❌ Insufficient balance! You have only ${fmtAmt(balanceBefore, cfg)} ${cfg.currency}.`, 'error');
-            return;
-        }
-
-        await withTimeout(set(ref(db, slotPath(uid, requestId)), {
-            requestId,
-            uid,
-            walletType,
-            amount: roundTo8(amount),
-            currency: cfg.currency,
-            address,
-            withdrawalId,
-            adminKey,
-            balanceBefore,
-            feePercentage: fee.feePercent,
-            feeAmount: fee.fee,
-            netAmount: fee.net,
-            deducted: false,
-            status: 'processing',
-            createdAt
-        }));
+        r = (await httpsCallable(fns, 'withdrawRequest', { timeout: 130000 })({
+            walletType, amount: roundTo8(amount), address, password, requestId,
+            saveAddress: !!(addressChangeMode || saveAddr)
+        })).data || {};
     } catch (err) {
-        console.error('Withdrawal prepare error:', err);
-        if (lockAcquired) await releaseLock(uid);
-        showToast('❌ Network issue. Nothing was deducted. Please try again.', 'error');
-        return;
+        console.error('withdrawRequest error:', err);
+        const code = String(err && err.code || '');
+        if (code.includes('permission-denied')) {
+            showToast('Your account has been banned. Please contact support.', 'error');
+            return { done: true };
+        }
+        if (code.includes('aborted')) return { retry: true, error: 'Another request is still running. Please wait a few seconds and try again.' };
+        if (code.includes('unauthenticated')) return { retry: true, error: 'Session expired. Please log in again.' };
+        // network / timeout: the server may still have done it → same request ID next time (never twice)
+        showToast('⚠️ Network issue — your request may already be processing. Refresh the page after a minute to check before trying again.', 'warning', 10000);
+        return { done: true, unknown: true };
     }
 
-    // ---- Stage 2: debit ----
-    const payload = {
-        requestId, withdrawalId, adminKey, walletType,
-        amount: roundTo8(amount), currency: cfg.currency, address, createdAt,
-        feePercentage: fee.feePercent, feeAmount: fee.fee, netAmount: fee.net
-    };
-
-    const deduct = await deductBalance(uid, walletType, amount);
-
-    if (deduct.status === 'insufficient' || deduct.status === 'error') {
-        await markSlotFailed(uid, requestId, deduct.status === 'insufficient' ? 'Insufficient balance' : 'Debit failed');
-        showToast(
-            deduct.status === 'insufficient'
-                ? '❌ Insufficient balance. Please refresh and try again.'
-                : '❌ Withdrawal could not be processed. Nothing was deducted.',
-            'error'
-        );
-        return;
-    }
-
-    if (deduct.status === 'unknown') {
-        showToast('⚠️ Network issue — your request may be processing. DO NOT submit again. Refresh the page after a few minutes to check.', 'warning', 10000);
-        return;
-    }
-
-    // ---- Stage 3: records (atomic). Balance already deducted. ----
-    state.userData[walletType] = deduct.newBalance;
-
-    try {
-        await finalizeWithdrawal(uid, payload);
-    } catch (err) {
-        console.error('Finalize failed after debit:', err);
-        try { await set(ref(db, `${slotPath(uid, requestId)}/deducted`), true); } catch (e) { /* recovery also works via balance check */ }
-        showToast('⚠️ Network issue while saving your request. It will be completed automatically when you reopen this page. DO NOT submit again.', 'warning', 12000);
-        refreshUI();
-        return;
+    if (!r.ok) {
+        if (r.needReauth) return { retry: true, needReauth: true, error: 'For your security, please also enter your account (login) password.' };
+        if (r.noPassword) return { retry: true, noPassword: true, error: 'No withdrawal password set yet. Please set one now.' };
+        if (r.closed) { showToast('🔒 ' + (r.error || 'This withdrawal is closed right now.'), 'error', 8000); return { done: true }; }
+        if (/password|attempts/i.test(r.error || '')) return { retry: true, error: r.error };
+        showToast('❌ ' + (r.error || 'Withdrawal could not be processed. Nothing was deducted.'), 'error', 7000);
+        return { done: true };
     }
 
     // ---- Success ----
-    if (addressChangeMode || saveAddr) {
-        try { await saveWithdrawalAddress(uid, address); }
-        catch (e) { console.warn('Address save failed (non-critical):', e); }
+    currentAttempt = null;
+    if (typeof r.newBalance === 'number') state.userData[walletType] = roundTo8(r.newBalance);
+    if (addressChangeMode || saveAddr) savedAddress = address;
+    addressChangeMode = false;
+    savedAddress = savedAddress || address;
+
+    const auto = r.autoPay || { status: 'admin' };
+    const net = typeof r.net === 'number' ? r.net : fee.net;
+    const status = auto.status === 'paid' ? 'approved' : auto.status === 'sent' ? 'processing' : 'pending';
+    if (!r.already) {
+        state.withdrawals.unshift({
+            id: r.withdrawalId, type: 'withdrawal', withdrawalId: r.withdrawalId, requestId,
+            amount: roundTo8(amount), requestedAmount: roundTo8(amount),
+            feePercentage: r.feePercent ?? fee.feePercent, feeAmount: r.fee ?? fee.fee, netAmount: net,
+            currency: cfg.currency, walletType, walletAddress: address, timestamp: Date.now(), status,
+            ...(auto.txHash ? { payTxHash: auto.txHash } : {}), ...(auto.status === 'paid' || auto.status === 'sent' ? { paidVia: 'auto_pay' } : {})
+        });
+        state.withdrawals = state.withdrawals.slice(0, HISTORY_LIMIT);
     }
 
-    state.withdrawals.unshift({
-        id: withdrawalId,
-        type: 'withdrawal',
-        withdrawalId,
-        requestId,
-        amount: roundTo8(amount),
-        requestedAmount: roundTo8(amount),
-        feePercentage: fee.feePercent,
-        feeAmount: fee.fee,
-        netAmount: fee.net,
-        currency: cfg.currency,
-        walletType,
-        walletAddress: address,
-        timestamp: createdAt,
-        status: 'pending'
-    });
-    state.withdrawals = state.withdrawals.slice(0, HISTORY_LIMIT);
-
-    addressChangeMode = false;
-    savedAddress = address;
-
-    showToast(`✅ Withdrawal request submitted! You will receive ${fmtAmt(fee.net, cfg)} ${cfg.currency} after the ${fee.feePercent}% fee.`, 'success', 7000);
+    if (r.already) showToast('✅ This withdrawal was already submitted. Nothing was deducted twice.', 'success', 7000);
+    else if (auto.status === 'paid') showToast(`✅ Withdrawal approved! ${fmtAmt(net, cfg)} ${cfg.currency} has been sent to your wallet.`, 'success', 10000);
+    else if (auto.status === 'sent') showToast(`✅ Withdrawal approved! ${fmtAmt(net, cfg)} ${cfg.currency} is on the way to your wallet.`, 'success', 10000);
+    else showToast(`✅ Withdrawal request submitted! You will receive ${fmtAmt(net, cfg)} ${cfg.currency} after the ${fee.feePercent}% fee, anytime within 2 to 24 hours.`, 'success', 9000);
     refreshUI();
+    return { done: true };
 }
 
 // ============================================================
@@ -836,6 +817,7 @@ function buildHistoryHtml(withdrawals) {
         const status = String(w.status || 'pending').toLowerCase();
         let statusHtml;
         if (status === 'approved' || status === 'completed' || status === 'paid') statusHtml = '<span class="st st-ok"><i class="bi bi-check-circle-fill"></i>Approved</span>';
+        else if (status === 'processing') statusHtml = '<span class="st st-wait"><i class="bi bi-clock"></i>Processing</span>';
         else if (status === 'rejected') statusHtml = '<span class="st st-bad"><i class="bi bi-x-circle-fill"></i>Rejected' + (w.refunded ? ' · Refunded' : '') + '</span>';
         else statusHtml = '<span class="st st-wait"><i class="bi bi-clock"></i>Pending</span>';
 
@@ -854,6 +836,7 @@ function buildHistoryHtml(withdrawals) {
               <div class="wd-meta">${escapeHtml(walletLabelOf(w))} • ${escapeHtml(dateStr)}</div>
               ${hasFee ? `<div class="wd-fee">Fee ${escapeHtml(String(w.feePercentage))}% (${escapeHtml(fmtAmt(w.feeAmount, cfg))}) • <b>Receive ${escapeHtml(fmtAmt(net, cfg))} ${currency}</b></div>` : ''}
               ${addr ? `<div class="wd-addr" title="${addr}">${addr}</div>` : ''}
+              ${w.payTxHash ? `<a class="wd-tx" href="${BSCSCAN_TX + encodeURIComponent(String(w.payTxHash))}" target="_blank" rel="noopener"><i class="bi bi-box-arrow-up-right"></i> View on BscScan</a>` : ''}
             </div>
             <div class="wd-status">${statusHtml}</div>
           </div>`;
@@ -906,9 +889,10 @@ function renderWithdrawalUI() {
           <div class="wd-options" role="radiogroup" aria-label="Select wallet">
             ${WALLET_ORDER.map((w) => {
                 const c = WITHDRAW_CONFIG[w];
+                const closed = wdSettings.enabled[w] === false;
                 return `
-                <div class="wd-option ${c.css} ${sel === w ? 'selected' : ''}" data-wallet="${w}" role="radio" tabindex="0" aria-checked="${sel === w}">
-                  <div class="o-top"><i class="bi ${c.icon}"></i><span class="o-fee">${c.feePercent}% fee</span></div>
+                <div class="wd-option ${c.css} ${sel === w ? 'selected' : ''} ${closed ? 'closed' : ''}" data-wallet="${w}" role="radio" tabindex="0" aria-checked="${sel === w}">
+                  <div class="o-top"><i class="bi ${c.icon}"></i><span class="o-fee">${closed ? 'Closed' : c.feePercent + '% fee'}</span></div>
                   <div class="o-label">${c.label}</div>
                   <div class="o-bal">${escapeHtml(fmtAmt(bal(w), c))} ${c.currency}</div>
                   <div class="o-min">Min ${c.min} ${c.currency}</div>
@@ -951,10 +935,11 @@ function renderWithdrawalUI() {
 
         <div class="card-glass wd-summary-card">
           <div class="section-head"><h2><i class="bi bi-receipt-cutoff"></i>Summary</h2></div>
+          <div id="closedNote"></div>
           <div id="feePreview"></div>
           <ul class="wd-rules">
             <li><i class="bi bi-check2-circle"></i><span>The full requested amount is deducted from your wallet. The fee is taken from it and you receive the rest.</span></li>
-            <li><i class="bi bi-check2-circle"></i><span>Requests are reviewed by the admin, usually within 24–48 hours.</span></li>
+            <li><i class="bi bi-check2-circle"></i><span>You will receive your withdrawal anytime within 2 to 24 hours.</span></li>
             <li><i class="bi bi-check2-circle"></i><span>If a request is rejected, the full amount is returned to the same wallet.</span></li>
             <li><i class="bi bi-check2-circle"></i><span>Deposit Wallet and locked RND cannot be withdrawn.</span></li>
           </ul>
@@ -1008,6 +993,31 @@ function updateFeePreview() {
     if (box) box.innerHTML = feeRowsHtml(s.walletType, s.error ? 0 : s.amount);
     const err = document.getElementById('amountError');
     if (err) { err.textContent = s.error; err.classList.toggle('show', !!s.error); }
+    // Admin closed this wallet? (settings/withdrawal)
+    const closed = wdSettings.enabled[s.walletType] === false;
+    const note = document.getElementById('closedNote');
+    if (note) note.innerHTML = closed
+        ? `<div class="wd-closed"><i class="bi bi-lock-fill"></i><span>${escapeHtml(wdSettings.closedMessage || (s.walletType === 'rndWallet'
+            ? 'RND withdrawal is closed right now. You can swap RND to USDT and withdraw USDT.'
+            : 'This withdrawal is closed right now. Please try again later.'))}${s.walletType === 'rndWallet' ? ' <a href="swap.html">Go to Swap →</a>' : ''}</span></div>`
+        : '';
+    const btn = document.getElementById('withdrawBtn');
+    if (btn && !isSubmitting) btn.disabled = closed;
+}
+
+async function loadWithdrawSettings() {
+    try {
+        const snap = await withTimeout(get(ref(db, 'settings/withdrawal')), 10000);
+        const v = snap.exists() ? (snap.val() || {}) : {};
+        const en = (v.enabled && typeof v.enabled === 'object') ? v.enabled : {};
+        const n = (x, d) => (Number.isFinite(Number(x)) && Number(x) >= 0 ? Number(x) : d);
+        wdSettings = {
+            autoPay: v.autoPay === true,
+            limitUSDT: n(v.autoLimitUSDT, 50), limitRND: n(v.autoLimitRND, 50),
+            enabled: { rndWallet: en.rndWallet !== false, referralWallet: en.referralWallet !== false, swapWallet: en.swapWallet !== false },
+            closedMessage: typeof v.closedMessage === 'string' ? v.closedMessage : ''
+        };
+    } catch (e) { console.warn('Withdrawal settings not loaded (server still checks):', e); }
 }
 
 // ============================================================
@@ -1093,7 +1103,7 @@ const bootstrap = {
 // ============================================================
 // 🔐 WITHDRAWAL PASSWORD MODAL (set / verify)
 // ============================================================
-function openWithdrawPasswordModal(uid, { mode, onSuccess, onCancel }) {
+function openWithdrawPasswordModal(uid, { mode, onSuccess, onCancel, needAccount }) {
     const modalEl = document.getElementById('withdrawPasswordModal');
     if (!modalEl) {
         showToast('Password UI unavailable.', 'error');
@@ -1114,6 +1124,12 @@ function openWithdrawPasswordModal(uid, { mode, onSuccess, onCancel }) {
 
     inputEl.value = '';
     confirmEl.value = '';
+    const acctWrap = document.getElementById('wdAcctWrap');
+    const acctEl = document.getElementById('withdrawAccountPassword');
+    if (acctEl) { acctEl.value = ''; acctEl.type = 'password'; }
+    let askAccount = mode !== 'set' && !!needAccount;
+    const showAccount = (on) => { askAccount = on; if (acctWrap) acctWrap.style.display = on ? 'block' : 'none'; };
+    showAccount(askAccount);
     errEl.style.display = 'none';
     errEl.textContent = '';
     const summaryEl = document.getElementById('wdPwdSummary');
@@ -1152,6 +1168,7 @@ function openWithdrawPasswordModal(uid, { mode, onSuccess, onCancel }) {
     };
     inputEl.onkeydown = submitOnEnter;
     confirmEl.onkeydown = submitOnEnter;
+    if (acctEl) acctEl.onkeydown = submitOnEnter;
 
     confirmBtn.onclick = async () => {
         const pwd = String(inputEl.value || '');
@@ -1188,10 +1205,21 @@ function openWithdrawPasswordModal(uid, { mode, onSuccess, onCancel }) {
                 return;
             }
 
-            const check = await verifyWithdrawalPasswordFromDB(uid, pwd);
-            if (!check.ok) {
-                if (check.error === 'NO_PASSWORD_SET') {
-                    errEl.textContent = 'No withdrawal password set yet. Please set one now.';
+            // Fresh login needed by the server → confirm the ACCOUNT password first
+            if (askAccount) {
+                const acct = String(acctEl?.value || '');
+                if (!acct) { errEl.textContent = 'Please enter your account (login) password.'; errEl.style.display = 'block'; return; }
+                await verifyAccountPassword(auth.currentUser, acct);
+                await auth.currentUser.getIdToken(true);
+                showAccount(false);
+            }
+
+            // The SERVER checks the withdrawal password and does the withdrawal
+            confirmBtn.innerHTML = `<span class="spinner-border spinner-border-sm me-2"></span>Processing...`;
+            const res = (await onSuccess(pwd)) || { done: true };
+            if (res.retry) {
+                if (res.noPassword) {
+                    errEl.textContent = res.error;
                     errEl.style.display = 'block';
                     handedOff = true;
                     setTimeout(() => {
@@ -1200,14 +1228,16 @@ function openWithdrawPasswordModal(uid, { mode, onSuccess, onCancel }) {
                     }, 900);
                     return;
                 }
-                errEl.textContent = check.error || 'Incorrect password.';
+                if (res.needReauth) showAccount(true);
+                errEl.textContent = res.error || 'Please try again.';
                 errEl.style.display = 'block';
+                if (res.needReauth) setTimeout(() => acctEl?.focus(), 50);
                 return;
             }
 
             handedOff = true;
             modal.hide();
-            await onSuccess();
+            if (typeof onCancel === 'function') onCancel();
 
         } catch (err) {
             console.error('Withdrawal password error:', err);
@@ -1222,11 +1252,15 @@ function openWithdrawPasswordModal(uid, { mode, onSuccess, onCancel }) {
     forgotBtn.onclick = () => {
         handedOff = true;
         modal.hide();
-        setTimeout(() => openForgotPasswordModal(uid, { onSuccess, onCancel }), 350);
+        // after the reset (account password just confirmed) → back to this box to enter the NEW password
+        setTimeout(() => openForgotPasswordModal(uid, {
+            onSuccess: () => openWithdrawPasswordModal(uid, { mode: 'verify', onSuccess, onCancel, needAccount: false }),
+            onCancel
+        }), 350);
     };
 
     modal.show();
-    setTimeout(() => inputEl.focus(), 300);
+    setTimeout(() => (askAccount && acctEl ? acctEl : inputEl).focus(), 300);
 }
 
 // ============================================================
@@ -1309,7 +1343,7 @@ function openForgotPasswordModal(uid, { onSuccess, onCancel }) {
             await saveWithdrawalPasswordHash(uid, hashWithdrawalPassword(uid, newPwd));
             await clearPasswordAttempts(uid);
 
-            showToast('✅ Withdrawal password reset successfully.', 'success');
+            showToast('✅ Withdrawal password reset successfully. Now enter your NEW withdrawal password.', 'success', 7000);
             handedOff = true;
             modal.hide();
 
@@ -1549,6 +1583,10 @@ function attachWithdrawHandler(user) {
             showToast('❌ Invalid wallet selected.', 'error');
             return;
         }
+        if (wdSettings.enabled[walletType] === false) {
+            showToast('🔒 ' + (wdSettings.closedMessage || `${cfg.label} withdrawal is closed right now.`), 'error', 7000);
+            return;
+        }
 
         const amtState = readAmountState();
         if (!amountString) {
@@ -1620,18 +1658,19 @@ function attachWithdrawHandler(user) {
         }
 
         const hasPassword = !!(settings.passwordHash && String(settings.passwordHash).trim());
+        const needAccount = hasPassword && !(await loginIsFresh());
 
         openWithdrawPasswordModal(user.uid, {
             mode: hasPassword ? 'verify' : 'set',
+            needAccount,
             onCancel: () => { releaseSubmit(); },
-            onSuccess: async () => {
+            onSuccess: async (password) => {
                 try {
-                    await runWithdrawal(user, { walletType, amount, address, cfg, saveAddr });
+                    return await runWithdrawal(user, { walletType, amount, address, cfg, saveAddr, password });
                 } catch (err) {
                     console.error('Withdrawal error:', err);
                     showToast('⚠️ Unexpected error. If your balance changed, DO NOT submit again — refresh the page to check.', 'warning', 9000);
-                } finally {
-                    releaseSubmit();
+                    return { done: true };
                 }
             }
         });
@@ -1704,7 +1743,8 @@ onAuthStateChanged(auth, async (user) => {
         const [userData, , withdrawals] = await withTimeout(Promise.all([
             getUserSummary(user.uid),
             getWithdrawalSettings(user.uid, true),
-            getWithdrawalHistory(user.uid)
+            getWithdrawalHistory(user.uid),
+            loadWithdrawSettings()
         ]), 30000);
 
         if (!userData) {
