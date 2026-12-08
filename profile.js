@@ -1,4 +1,18 @@
 // ============================================================
+// PROFILE.JS — v4
+// ------------------------------------------------------------
+// v4 (8 Dec 2026):
+//   [FIX] Total Stake and Active Packages are now counted from the user's
+//         real packages (active + completed, refunded / cancelled not
+//         counted) — exactly like Dashboard, Invoice and Referrals. The old
+//         stored totalStake / activePackages fields were wrong on some
+//         accounts.
+//   [FIX] Direct Referrals = the real list of people he joined (same as
+//         the Referrals page), not only the stored counter.
+//   [EMAIL] After the user clicks the link in the new email, the page
+//         refreshes the login and saves the new email in the database by
+//         itself. A "waiting for confirmation" note shows until then.
+// ============================================================
 // PROFILE.JS — v3 (2026 redesign)
 // ------------------------------------------------------------
 // v3 changes (vs old profile.js):
@@ -14,7 +28,7 @@
 //              reset-link option, security status (transfer / withdrawal
 //              password, email verified), copy User ID / code / link.
 //   [RANK]     Rank title from Team Business (same as dashboard).
-// Database writes on this page (own user only):
+// Database writes on this page (own user only — allowed by the rules):
 //   users/{uid}/name, nameUpdatedAt
 //   users/{uid}/email, emailSyncedAt   (only when Firebase login email changed)
 // ============================================================
@@ -23,7 +37,7 @@ import {
     getAuth, onAuthStateChanged, signOut, updateProfile, verifyBeforeUpdateEmail,
     reauthenticateWithCredential, EmailAuthProvider, updatePassword, sendPasswordResetEmail
 } from "firebase/auth";
-import { getDatabase, ref, get, update, onValue } from "firebase/database";
+import { getDatabase, ref, get, update, onValue, query, orderByChild, equalTo } from "firebase/database";
 import { rankByBusiness } from "./rank-config.js?v=20261203";
 
 const firebaseConfig = {
@@ -46,7 +60,8 @@ const REGISTER_URL = `${DOMAIN}/register.html`;
 
 // Small fields only
 const FIELDS = ['name', 'username', 'email', 'referralCode', 'createdAt', 'banned',
-    'totalStake', 'teamBusiness', 'totalReferrals', 'teamStructure', 'activePackages'];
+    'teamBusiness', 'totalReferrals', 'teamStructure'];
+const PENDING_EMAIL_KEY = (uid) => `rnd_pending_email_${uid}`;
 
 const $ = (id) => document.getElementById(id);
 let currentUser = null;
@@ -109,7 +124,8 @@ function authError(err) {
         'auth/invalid-email': 'Please enter a valid email address.',
         'auth/requires-recent-login': 'For security, please log out, log in again and retry.',
         'auth/weak-password': 'Password is too weak.',
-        'auth/operation-not-allowed': 'Email change is not enabled. Please contact support.'
+        'auth/operation-not-allowed': 'Email change is not enabled. Please contact support.',
+        'auth/missing-password': 'Enter your current login password.'
     };
     return map[code] || 'Something went wrong. Please try again.';
 }
@@ -164,6 +180,44 @@ async function loadProfile(uid) {
     return p;
 }
 
+// Real numbers from the packages (same rules as Dashboard / Invoice)
+async function loadPackageStats(uid) {
+    const snap = await get(ref(db, `users/${uid}/packages`));
+    let stake = 0, active = 0;
+    if (snap.exists()) {
+        for (const p of Object.values(snap.val() || {})) {
+            if (!p || typeof p !== 'object') continue;
+            const st = String(p.status || '').toLowerCase();
+            if (st === 'active') active++;
+            if ((st === 'active' || st === 'completed') && p.refunded !== true) stake += num(p.totalAmount ?? p.usdtAmount);
+        }
+    }
+    return { stake: Math.round(stake * 100) / 100, active };
+}
+
+// Real direct referrals (same way as the Referrals page)
+async function loadDirectCount(uid) {
+    const level1 = num((profile.teamStructure || {}).level1);
+    try {
+        const dr = (await get(ref(db, `users/${uid}/directReferrals`))).val();
+        const n = dr && typeof dr === 'object' ? Object.values(dr).filter((v) => v && typeof v === 'object').length : 0;
+        if (n > 0 && n >= level1) return n;
+        // old accounts: list missing → search who has me as sponsor (code and uid)
+        const code = profile.referralCode || uid;
+        const keys = new Set();
+        const search = async (v) => {
+            const s = await get(query(ref(db, 'users'), orderByChild('referredBy'), equalTo(v)));
+            s.forEach((c) => { if (c.key !== uid) keys.add(c.key); });
+        };
+        await search(code);
+        if (code !== uid) await search(uid);
+        return Math.max(keys.size, n);
+    } catch (e) {
+        console.warn('Direct count fallback:', e);
+        return level1;
+    }
+}
+
 async function loadSecurity(uid) {
     const [tp, wp, addr] = await Promise.all([
         get(ref(db, `users/${uid}/transferPasswordHash`)),
@@ -179,7 +233,16 @@ async function loadSecurity(uid) {
 
 // Firebase login email changed (after clicking the verify link) → keep database in step
 async function syncEmail(uid) {
+    // pick up an email change that was confirmed from the link (fresh login data)
+    try { await currentUser.reload(); await currentUser.getIdToken(true); } catch (e) { /* offline → try next time */ }
     const authEmail = (currentUser.email || '').trim();
+    try {
+        const pending = localStorage.getItem(PENDING_EMAIL_KEY(uid));
+        if (pending && pending.toLowerCase() === authEmail.toLowerCase()) {
+            localStorage.removeItem(PENDING_EMAIL_KEY(uid));
+            showToast('Your new email is now active.', 'success');
+        }
+    } catch (_) {}
     if (!authEmail) return;
     if (String(profile.email || '').toLowerCase() === authEmail.toLowerCase()) return;
     try {
@@ -191,13 +254,12 @@ async function syncEmail(uid) {
 // ============================================================
 // Render
 // ============================================================
-function render(sec) {
+function render(sec, stats, direct) {
     const uid = currentUser.uid;
     const name = profile.name || currentUser.displayName || 'User';
     const code = profile.referralCode || '';
     const rank = rankByBusiness(profile.teamBusiness);
     const ts = profile.teamStructure || {};
-    const direct = num(ts.level1);
     const team = [1, 2, 3, 4, 5].reduce((a, n) => a + num(ts['level' + n]), 0) || num(profile.totalReferrals);
     const joined = profile.createdAt ? new Date(profile.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
     const link = code ? `${REGISTER_URL}?ref=${encodeURIComponent(code)}` : '';
@@ -225,8 +287,8 @@ function render(sec) {
     </section>
 
     <section class="pf-stats">
-        <div class="pf-stat"><span>Total Stake</span><strong>${money(profile.totalStake)}</strong></div>
-        <div class="pf-stat"><span>Active Packages</span><strong>${num(profile.activePackages)}</strong></div>
+        <div class="pf-stat"><span>Total Stake</span><strong>${money(stats.stake)}</strong></div>
+        <div class="pf-stat"><span>Active Packages</span><strong>${num(stats.active)}</strong></div>
         <div class="pf-stat"><span>Direct Referrals</span><strong>${direct}</strong></div>
         <div class="pf-stat"><span>Team Business</span><strong>${money(profile.teamBusiness)}</strong></div>
     </section>
@@ -265,6 +327,7 @@ function render(sec) {
             <div class="card-glass">
                 <div class="section-head"><h2><i class="bi bi-envelope"></i>Email Address</h2></div>
                 <div class="cur-email"><span>Current email</span><strong id="curEmail"></strong>${verified ? '<span class="vbadge ok">Verified</span>' : '<span class="vbadge">Not verified</span>'}</div>
+                <div class="form-msg info" id="pendingEmail" role="status"></div>
                 <form id="emailForm" novalidate>
                     <label class="form-label" for="newEmail">New Email</label>
                     <input type="email" id="newEmail" class="form-control-custom" autocomplete="email" placeholder="new@email.com">
@@ -306,8 +369,23 @@ function render(sec) {
     $('pfAvatar').textContent = (name.trim().charAt(0) || 'U').toUpperCase();
     $('profileName').value = name;
     $('curEmail').textContent = currentUser.email || profile.email || '—';
+    showPendingEmail();
 
     bindForms();
+}
+
+function showPendingEmail() {
+    const el = $('pendingEmail');
+    if (!el) return;
+    let pending = '';
+    try { pending = localStorage.getItem(PENDING_EMAIL_KEY(currentUser.uid)) || ''; } catch (_) {}
+    if (pending && pending.toLowerCase() !== String(currentUser.email || '').toLowerCase()) {
+        el.textContent = `Waiting for confirmation: open the link we sent to ${pending}. Until then you keep logging in with your current email.`;
+        el.classList.add('show');
+    } else {
+        el.textContent = '';
+        el.classList.remove('show');
+    }
 }
 
 function fillSidebar() {
@@ -374,6 +452,8 @@ function bindForms() {
         try {
             await reauth(pass);
             await verifyBeforeUpdateEmail(currentUser, newEmail);
+            try { localStorage.setItem(PENDING_EMAIL_KEY(currentUser.uid), newEmail); } catch (_) {}
+            showPendingEmail();
             $('emailPassword').value = '';
             $('newEmail').value = '';
             showMsg('emailMsg', `Link sent to ${newEmail}. Open it to confirm, then log in again with the new email.`, 'success');
@@ -458,8 +538,14 @@ onAuthStateChanged(auth, async (user) => {
         }
         fillSidebar();
         await syncEmail(user.uid);
-        const sec = await loadSecurity(user.uid);
-        render(sec);
+        const [sec, stats, direct] = await Promise.all([
+            loadSecurity(user.uid),
+            loadPackageStats(user.uid).catch(() => ({ stake: 0, active: 0 })),
+            loadDirectCount(user.uid)
+        ]);
+        const badge = $('referralBadge');
+        if (badge) badge.textContent = direct;
+        render(sec, stats, direct);
     } catch (error) {
         console.error('Error loading profile:', error);
         $('profileContent').innerHTML = `
