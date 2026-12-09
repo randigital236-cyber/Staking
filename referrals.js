@@ -62,7 +62,7 @@ const firebaseConfig = {
     measurementId: "G-ELVJD5NQKB"
 };
 
-const DOMAIN = "https://staking.randigital.in";
+const DOMAIN = "https://staking.rndrandigital.com";
 const REGISTER_URL = `${DOMAIN}/register.html`;
 
 const PAGE_SIZE = 20;            // commission history per page
