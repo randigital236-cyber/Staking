@@ -55,7 +55,7 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
 
-const DOMAIN = "https://staking.randigital.in";
+const DOMAIN = "https://staking.rndrandigital.com";
 const REGISTER_URL = `${DOMAIN}/register.html`;
 
 // Small fields only
