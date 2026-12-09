@@ -90,7 +90,7 @@ const auth = getAuth(app);
 const db = getDatabase(app);
 const fns = getFunctions(app, 'asia-southeast1');
 
-const DOMAIN = "https://staking.randigital.in";
+const DOMAIN = "https://staking.rndrandigital.com";
 const REGISTER_URL = `${DOMAIN}/register.html`;
 const RELEASE_TIMEZONE = 'Asia/Kolkata';
 
