@@ -56,6 +56,16 @@
 //      maturity day (maturityDate, India date) the page asks the server
 //      (claimRelease) and ALL its RND is released at once to the RND Wallet.
 //    - The release banner shows "Fixed: X RND unlocks on <date>".
+// v16 (11 Dec 2026): FIXED WALLET + ADMIN LEVELS (needs Functions v3.2)
+//    - New "Fixed Wallet" card: RND from 6M / 12M Fixed packages (token
+//      count only, no schedule). The company releases it to the RND Wallet.
+//      Live, like the other wallets (one tiny listener).
+//    - New Fixed packages (releaseMode 'admin') are not daily-released and
+//      not counted in "Locked RND". Old 6M Fixed packages work as before.
+//    - Referral commission rows and "Team Members by Level" follow the admin
+//      panel (settings/commission/levels, 1–10 levels, % shown from there).
+//      Levels with old earnings / members are always shown.
+//    - Referral link domain → staking.rndrandigital.com.
 // v13.3: "Total Stake" is now added up from the user's packages (active +
 //    completed, refunded/cancelled not counted) — exactly like the Invoice
 //    page. Before, it showed the stored totalStake field, which was too low
@@ -122,9 +132,26 @@ const PROFILE_FIELDS = [
     'depositWallet', 'referralWallet', 'swapWallet', 'rndWallet', 'lockedRND', 'totalReleased',
     'totalStake', 'teamBusiness', 'totalReferrals', 'referralEarnings',
     'level1Earnings', 'level2Earnings', 'level3Earnings', 'level4Earnings', 'level5Earnings',
-    'teamStructure', 'lastReleaseDate'
+    'level6Earnings', 'level7Earnings', 'level8Earnings', 'level9Earnings', 'level10Earnings',
+    'teamStructure', 'lastReleaseDate', 'fixedWallet'
 ];
-const LIVE_FIELDS = ['depositWallet', 'referralWallet', 'swapWallet', 'rndWallet', 'lockedRND'];
+const LIVE_FIELDS = ['depositWallet', 'referralWallet', 'swapWallet', 'rndWallet', 'lockedRND', 'fixedWallet'];
+const DEFAULT_COMMISSION = [8, 4, 2, 1, 1];
+let commissionPct = DEFAULT_COMMISSION.slice();   // % per level from the admin panel
+
+// settings/commission/levels — same checks as the server; bad/missing → 8/4/2/1/1
+async function fetchCommissionLevels() {
+    try {
+        const raw = await readSmall('settings/commission/levels');
+        let arr = Array.isArray(raw) ? raw : (raw && typeof raw === 'object') ? Object.keys(raw).sort((a, b) => a - b).map((k) => raw[k]) : null;
+        if (!arr || !arr.length || arr.length > 10) return;
+        arr = arr.map(Number);
+        if (arr.some((v) => !Number.isFinite(v) || v < 0 || v > 50)) return;
+        const t = arr.reduce((a, v) => a + v, 0);
+        if (!(t > 0) || t > 60) return;
+        commissionPct = arr;
+    } catch (_) { /* keep default */ }
+}
 const RECENT_TX_LIMIT = 6;
 
 // ============================================================
@@ -445,6 +472,7 @@ function computeRelease(pkgs, userLastKey, today) {
             anyChange = true;
             continue;
         }
+        if (pkg.releaseType === 'fixed' && pkg.releaseMode === 'admin') continue;   // Fixed Wallet: released by the company
         if (pkg.releaseType === 'fixed') {
             // 6 Months Fixed: nothing until the maturity day, then everything (same as the server)
             if (!isDateKey(pkg.maturityDate) || today < pkg.maturityDate) continue;
@@ -534,11 +562,16 @@ const pkgAmount = (pkg) => num(pkg.totalAmount ?? pkg.usdtAmount);
 
 function calculateStats() {
     let locked = 0, daily = 0, active = 0, stake = 0, released = 0, invested = 0, counted = 0;
-    let fixedLocked = 0, nextUnlock = '', nextUnlockRND = 0;
+    let fixedLocked = 0, nextUnlock = '', nextUnlockRND = 0, fixedWalletRND = 0;
     for (const pkg of Object.values(packages || {})) {
         if (!pkg || typeof pkg !== 'object') continue;
         const st = String(pkg.status || '').toLowerCase();
-        if (pkg.status === 'active') {
+        const fixedWalletPkg = pkg.releaseType === 'fixed' && pkg.releaseMode === 'admin';
+        if (pkg.status === 'active' && fixedWalletPkg) {
+            fixedWalletRND += num(pkg.remainingRND);
+            active++;
+            stake += pkgAmount(pkg);
+        } else if (pkg.status === 'active') {
             locked += num(pkg.remainingRND);
             daily += num(pkg.dailyRelease);
             if (pkg.releaseType === 'fixed') {
@@ -563,7 +596,7 @@ function calculateStats() {
         activeStake: round2(stake), totalInvested: round2(invested), countedPackages: counted,
         totalReleasedFromPackages: round8(released),
         totalPackages: Object.keys(packages || {}).length,
-        fixedLocked: round8(fixedLocked), nextUnlock, nextUnlockRND: round8(nextUnlockRND)
+        fixedLocked: round8(fixedLocked), nextUnlock, nextUnlockRND: round8(nextUnlockRND), fixedWalletRND: round8(fixedWalletRND)
     };
 }
 
@@ -684,7 +717,12 @@ function renderDashboard(uid) {
     const rank = calculateRank(p.teamBusiness);
     const isMember = rank === 'Member';
     const ts = p.teamStructure || {};
-    const lv = [1, 2, 3, 4, 5].map((i) => num(ts['level' + i]));
+    // Levels shown: admin setting, plus any level that already has members or earnings
+    let nLevels = commissionPct.length;
+    for (let i = 1; i <= 10; i++) if (num(ts['level' + i]) > 0 || num(p['level' + i + 'Earnings']) > 0) nLevels = Math.max(nLevels, i);
+    nLevels = Math.max(1, Math.min(10, nLevels));
+    const levelNums = Array.from({ length: nLevels }, (_, i) => i + 1);
+    const lv = levelNums.map((i) => num(ts['level' + i]));
     const teamTotal = lv.reduce((a, b) => a + b, 0);
     const referralCode = p.referralCode || uid;
     const referralLink = `${REGISTER_URL}?ref=${encodeURIComponent(referralCode)}`;
@@ -692,8 +730,9 @@ function renderDashboard(uid) {
     const totalReleased = Math.max(num(p.totalReleased), stats.totalReleasedFromPackages);
     // Same as Invoice "Total Invested"; stored field only if no package could be read
     const totalStake = stats.countedPackages > 0 ? stats.totalInvested : num(p.totalStake);
-    const levelColors = ['var(--rnd-green)', 'var(--rnd-mint)', 'var(--rnd-blue)', 'var(--rnd-violet)', 'var(--rnd-pink)'];
-    const levelPct = ['8%', '4%', '2%', '1%', '1%'];
+    const levelColors = ['var(--rnd-green)', 'var(--rnd-mint)', 'var(--rnd-blue)', 'var(--rnd-violet)', 'var(--rnd-pink)', 'var(--rnd-gold)', 'var(--rnd-cyan)', 'var(--rnd-green)', 'var(--rnd-mint)', 'var(--rnd-blue)'];
+    const levelPct = levelNums.map((i) => (commissionPct[i - 1] !== undefined ? `${commissionPct[i - 1]}%` : ''));
+    const fixedWalletRnd = Math.max(0, num(p.fixedWallet));
     const shareText = encodeURIComponent('Join me on RND Staking: ' + referralLink);
     const di = dayInfo();
 
@@ -752,6 +791,19 @@ function renderDashboard(uid) {
           <div class="wallet-sub">≈ ${fmtUsd(num(p.rndWallet) * rndPrice)} • Available RND</div>
           <div class="wallet-actions"><a href="swap.html">Swap</a><a href="withdrawal.html">Withdraw</a></div>
         </div>
+        <div class="wallet-card fixedw">
+          <div class="fw-left">
+            <div class="wallet-icon"><i class="bi bi-safe2"></i></div>
+            <div style="min-width:0">
+              <div class="wallet-label">Fixed Wallet</div>
+              <div class="wallet-sub">RND from your Fixed packages</div>
+            </div>
+          </div>
+          <div class="fw-right">
+            <div class="wallet-number" id="fixedWalletValue">${fmtRnd(fixedWalletRnd)}</div>
+            <span class="wallet-cur">RND</span>
+          </div>
+        </div>
       </section>
 
       <div class="release-banner">
@@ -782,7 +834,7 @@ function renderDashboard(uid) {
           <div class="stat-card" style="--c:var(--rnd-violet)"><div class="s-label"><i class="bi bi-box-seam"></i>Active Packages</div><div class="s-value" id="activePackagesValue">${stats.activePackages}</div><div class="s-hint">${stats.totalPackages} total</div></div>
           <div class="stat-card" style="--c:var(--rnd-blue)"><div class="s-label"><i class="bi bi-cash-stack"></i>Total Released RND</div><div class="s-value" id="totalReleasedValue">${fmtRnd(totalReleased)}</div><div class="s-hint">Released so far</div></div>
           <div class="stat-card" style="--c:var(--rnd-violet)"><div class="s-label"><i class="bi bi-lock"></i>Locked RND</div><div class="s-value" id="lockedRNDValue">${fmtRnd(lockedRnd)}</div><div class="s-hint">Still to be released</div></div>
-          <div class="stat-card" style="--c:var(--rnd-gold)"><div class="s-label"><i class="bi bi-graph-up-arrow"></i>Team Business</div><div class="s-value" id="teamBusinessValue">${fmtUsd(p.teamBusiness)}</div><div class="s-hint">5-level network volume</div></div>
+          <div class="stat-card" style="--c:var(--rnd-gold)"><div class="s-label"><i class="bi bi-graph-up-arrow"></i>Team Business</div><div class="s-value" id="teamBusinessValue">${fmtUsd(p.teamBusiness)}</div><div class="s-hint">${nLevels}-level network volume</div></div>
           <div class="stat-card" style="--c:var(--rnd-gold)"><div class="s-label"><i class="bi bi-award"></i>Current Rank</div><div class="s-value">${escapeHtml(rank)}</div><div class="s-hint"><a href="rank-reward.html" class="text-success">View rank rewards →</a></div></div>
           <div class="stat-card" style="--c:var(--rnd-mint)"><div class="s-label"><i class="bi bi-people"></i>Referral Count</div><div class="s-value" id="totalReferralsValue">${teamTotal}</div><div class="s-hint">${lv[0]} direct</div></div>
           <div class="stat-card" style="--c:var(--rnd-gold)"><div class="s-label"><i class="bi bi-coin"></i>Referral Earnings</div><div class="s-value">${fmtUsd(p.referralEarnings)}</div><div class="s-hint">All levels combined</div></div>
@@ -793,8 +845,8 @@ function renderDashboard(uid) {
       <section class="section two-col">
           <div class="card-glass">
             <div class="section-head"><h2><i class="bi bi-cash-stack"></i>Referral Commissions</h2><a href="referrals.html">Details</a></div>
-            ${[1, 2, 3, 4, 5].map((i) => `
-              <div class="comm-row"><span class="lvl"><span class="dot" style="--c:${levelColors[i - 1]}"></span>Level ${i} (${levelPct[i - 1]})</span><span class="amt">${fmtUsd(p['level' + i + 'Earnings'])}</span></div>`).join('')}
+            ${levelNums.map((i) => `
+              <div class="comm-row"><span class="lvl"><span class="dot" style="--c:${levelColors[i - 1]}"></span>Level ${i}${levelPct[i - 1] ? ` (${levelPct[i - 1]})` : ''}</span><span class="amt">${fmtUsd(p['level' + i + 'Earnings'])}</span></div>`).join('')}
             <div class="comm-total"><span>Total Earnings</span><span class="mono">${fmtUsd(p.referralEarnings)}</span></div>
           </div>
 
@@ -869,6 +921,7 @@ function setWalletText(field, value, animate = true) {
         referralWallet: ['referralWalletValue', fmtUsd],
         swapWallet: ['swapWalletValue', fmtUsd],
         rndWallet: ['rndWalletValue', fmtRnd],
+        fixedWallet: ['fixedWalletValue', (v) => fmtRnd(Math.max(0, num(v)))],
         lockedRND: null
     };
     const entry = map[field];
@@ -928,7 +981,7 @@ async function loadDashboard(user) {
     const uid = user.uid;
     currentUserId = uid;
 
-    await Promise.all([initServerOffset(), fetchLiveRate()]);
+    await Promise.all([initServerOffset(), fetchLiveRate(), fetchCommissionLevels()]);
 
     // 1. Small profile reads
     profile = await readProfile(uid);
