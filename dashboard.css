@@ -198,6 +198,13 @@ button{font-family:inherit}
 .wallet-card.referral{--accent:var(--rnd-gold);--soft:var(--rnd-gold-soft)}
 .wallet-card.swap{--accent:var(--rnd-cyan);--soft:var(--rnd-cyan-soft)}
 .wallet-card.rnd{--accent:var(--rnd-blue);--soft:var(--rnd-blue-soft)}
+/* Fixed Wallet (v16): one wide row under the 4 wallets */
+.wallet-card.fixedw{--accent:#a78bfa;--soft:rgba(167,139,250,.12);grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 18px}
+.wallet-card.fixedw .fw-left{display:flex;align-items:center;gap:12px;min-width:0}
+.wallet-card.fixedw .fw-right{display:flex;align-items:center;gap:10px;min-width:0}
+.wallet-card.fixedw .wallet-label{margin-top:0;color:var(--rnd-text);font-weight:700}
+.wallet-card.fixedw .wallet-number{margin-top:0}
+@media (max-width:420px){.wallet-card.fixedw{flex-wrap:wrap}.wallet-card.fixedw .fw-right{width:100%;justify-content:space-between}}
 .wallet-top{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .wallet-icon{
   width:42px;height:42px;border-radius:12px;display:grid;place-items:center;font-size:1.2rem;
