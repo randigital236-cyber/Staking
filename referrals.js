@@ -1,5 +1,16 @@
 // ============================================================
-// RND STAKING - REFERRALS.JS (v8)
+// RND STAKING - REFERRALS.JS (v9)
+// ============================================================
+// v9 (11 Dec 2026): LEVELS FROM THE ADMIN PANEL
+//   - Level tabs, level cards and the % per level follow
+//     settings/commission/levels (Business Settings in the admin panel,
+//     1–10 levels). Live: when the admin changes it, the page updates.
+//   - A level that already has members or earnings is always shown
+//     (old 5-level data never disappears).
+//   - Reads level6–10Earnings too (tiny fields). Same lazy loading:
+//     a deeper level is only read when its tab is opened.
+//   - Bad or missing setting → 8/4/2/1/1 (same as the server).
+//   - Referral link domain → staking.rndrandigital.com.
 // ============================================================
 // v8 (8 Dec 2026):
 //   - Every team member now shows his BUSINESS:
@@ -70,9 +81,33 @@ const MEMBERS_PAGE = 25;         // members rows per "Load More"
 const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 const FETCH_CONCURRENCY = 8;     // parallel queries for deeper levels
 const MASK_DOWNLINE_EMAIL = true; // Level 2-5 ki email partially hidden (privacy)
-const LEVELS = [1, 2, 3, 4, 5];
-const RATES = { 1: 0.08, 2: 0.04, 3: 0.02, 4: 0.01, 5: 0.01 };
-const COLORS = { 1: '#22c55e', 2: '#34d399', 3: '#60a5fa', 4: '#a78bfa', 5: '#f472b6' };
+const ALL_LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];   // most the admin panel allows
+const DEFAULT_PCT = [8, 4, 2, 1, 1];
+let commissionPct = DEFAULT_PCT.slice();               // % per level (admin panel)
+let commissionLoaded = false;
+let RATES = {};                                        // level → fraction (for the estimate)
+const COLORS = { 1: '#22c55e', 2: '#34d399', 3: '#60a5fa', 4: '#a78bfa', 5: '#f472b6', 6: '#fbbf24', 7: '#22d3ee', 8: '#fb923c', 9: '#c084fc', 10: '#94a3b8' };
+function setCommission(raw) {
+    let arr = Array.isArray(raw) ? raw : (raw && typeof raw === 'object') ? Object.keys(raw).sort((a, b) => a - b).map((k) => raw[k]) : null;
+    let ok = !!(arr && arr.length && arr.length <= 10);
+    if (ok) {
+        arr = arr.map(Number);
+        const t = arr.reduce((a, v) => a + v, 0);
+        ok = arr.every((v) => Number.isFinite(v) && v >= 0 && v <= 50) && t > 0 && t <= 60;
+    }
+    commissionPct = ok ? arr : DEFAULT_PCT.slice();
+    RATES = {};
+    commissionPct.forEach((v, i) => { RATES[i + 1] = v / 100; });
+}
+setCommission(null);
+// Levels shown: the admin's levels + any level that already has members/earnings
+function shownLevels() {
+    const ts = (summary && summary.teamStructure) || {};
+    let n = commissionPct.length;
+    for (const l of ALL_LEVELS) if (num(ts[`level${l}`]) > 0 || num(summary && summary[`level${l}Earnings`]) > 0) n = Math.max(n, l);
+    return ALL_LEVELS.slice(0, Math.max(1, Math.min(10, n)));
+}
+const pctLabel = (l) => (commissionPct[l - 1] !== undefined ? `${commissionPct[l - 1]}%` : '—');
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -81,7 +116,8 @@ const db = getDatabase(app);
 // Sirf ye chhote fields real-time sune jaate hain (poora user doc nahi)
 const SUMMARY_FIELDS = [
     'referralCode', 'name', 'username', 'teamStructure', 'referralWallet', 'teamBusiness',
-    'level1Earnings', 'level2Earnings', 'level3Earnings', 'level4Earnings', 'level5Earnings'
+    'level1Earnings', 'level2Earnings', 'level3Earnings', 'level4Earnings', 'level5Earnings',
+    'level6Earnings', 'level7Earnings', 'level8Earnings', 'level9Earnings', 'level10Earnings'
 ];
 
 // ============================================================
@@ -101,7 +137,7 @@ const nameCache = new Map(); // uid / username → name (commission history)
 let gen = 0; // refresh hone par purane async results ignore karne ke liye
 
 const levels = {};
-LEVELS.forEach(l => { levels[l] = { status: 'idle', data: [], visible: MEMBERS_PAGE, promise: null }; });
+ALL_LEVELS.forEach(l => { levels[l] = { status: 'idle', data: [], visible: MEMBERS_PAGE, promise: null }; });
 const history = { items: [], oldestKey: null, hasMore: false, loading: false, loaded: false };
 
 // ============================================================
@@ -185,7 +221,7 @@ function writeCache(level, data) {
 }
 
 function clearCache() {
-    try { LEVELS.forEach(l => sessionStorage.removeItem(cacheKey(l))); } catch { /* ignore */ }
+    try { ALL_LEVELS.forEach(l => sessionStorage.removeItem(cacheKey(l))); } catch { /* ignore */ }
 }
 
 // ---------- limited-concurrency runner ----------
@@ -377,7 +413,7 @@ async function showLevel(level) {
 function refreshMembers() {
     gen++;
     clearCache();
-    LEVELS.forEach(l => { levels[l] = { status: 'idle', data: [], visible: MEMBERS_PAGE, promise: null }; });
+    ALL_LEVELS.forEach(l => { levels[l] = { status: 'idle', data: [], visible: MEMBERS_PAGE, promise: null }; });
     showLevel(activeLevel);
 }
 
@@ -431,7 +467,7 @@ async function nameFor(item) {
         if (nameCache.has(k)) return nameCache.get(k);
     }
     // 1) the member list we already loaded
-    for (const l of LEVELS) {
+    for (const l of ALL_LEVELS) {
         const m = levels[l].data.find((x) => keys.includes(x.uid) || keys.includes(x.referralCode));
         if (m && m.name) { keys.forEach((k) => nameCache.set(k, m.name)); return m.name; }
     }
@@ -478,15 +514,16 @@ function buildShell() {
 function getDerived() {
     const ts = summary.teamStructure || {};
     const counts = {}, earns = {};
-    LEVELS.forEach(l => {
+    const LEVELS = shownLevels();
+    ALL_LEVELS.forEach(l => {
         counts[l] = num(ts[`level${l}`]);
         earns[l] = num(summary[`level${l}Earnings`]);
     });
-    const totalReferrals = LEVELS.reduce((s, l) => s + counts[l], 0);
-    const totalEarn = LEVELS.reduce((s, l) => s + earns[l], 0);
+    const totalReferrals = ALL_LEVELS.reduce((s, l) => s + counts[l], 0);
+    const totalEarn = ALL_LEVELS.reduce((s, l) => s + earns[l], 0);
     const downline = totalReferrals - counts[1];
     const downlineEarn = totalEarn - earns[1];
-    return { counts, earns, totalReferrals, totalEarn, downline, downlineEarn };
+    return { counts, earns, totalReferrals, totalEarn, downline, downlineEarn, LEVELS };
 }
 
 function renderSummary() {
@@ -528,11 +565,11 @@ function renderSummary() {
       </section>
 
       <section class="section">
-        <div class="section-head"><h2><i class="bi bi-diagram-3"></i>5-Level Earnings</h2><span class="text-muted" style="font-size:.82rem">8% + 4% + 2% + 1% + 1% = 16%</span></div>
-        <div class="lvl-grid">
-          ${LEVELS.map(l => `
+        <div class="section-head"><h2><i class="bi bi-diagram-3"></i>${d.LEVELS.length}-Level Earnings</h2><span class="text-muted" style="font-size:.82rem">${commissionPct.map((v) => v + '%').join(' + ')} = ${+commissionPct.reduce((a, v) => a + v, 0).toFixed(4)}%</span></div>
+        <div class="lvl-grid${d.LEVELS.length > 5 ? ' many' : ''}">
+          ${d.LEVELS.map(l => `
             <div class="lvl-card" style="--c:${COLORS[l]}">
-              <div class="lvl-top"><span class="lvl-name">Level ${l}</span><span class="lvl-rate">${RATES[l] * 100}%</span></div>
+              <div class="lvl-top"><span class="lvl-name">Level ${l}</span><span class="lvl-rate">${pctLabel(l)}</span></div>
               <div class="lvl-earn">$${money(d.earns[l])}</div>
               <div class="lvl-count"><i class="bi bi-people"></i>${d.counts[l]} member${d.counts[l] === 1 ? '' : 's'}</div>
             </div>`).join('')}
@@ -558,7 +595,8 @@ function renderMembers() {
     const st = levels[activeLevel];
     const color = COLORS[activeLevel];
 
-    const tabs = LEVELS.map(l => `
+    if (!d.LEVELS.includes(activeLevel)) activeLevel = 1;
+    const tabs = d.LEVELS.map(l => `
         <button class="lvl-tab ${l === activeLevel ? 'active' : ''}" data-level="${l}" style="--c:${COLORS[l]}" role="tab" aria-selected="${l === activeLevel}">
             L${l}<span class="cnt">${d.counts[l]}</span>
         </button>`).join('');
@@ -662,7 +700,7 @@ function scheduleRender() {
 }
 
 function onSummaryChanged() {
-    if (received.size < SUMMARY_FIELDS.length) return; // pehle sab fields aane do
+    if (received.size < SUMMARY_FIELDS.length || !commissionLoaded) return; // pehle sab fields aane do
 
     if (!summary.referralCode && !summary.name) {
         $('referralContent').innerHTML = `
@@ -688,12 +726,19 @@ function onSummaryChanged() {
     }
 
     // Nayi commission aayi? to hi history ka pehla page dubara lo
-    const sig = LEVELS.map(l => num(summary[`level${l}Earnings`])).join('|');
+    const sig = ALL_LEVELS.map(l => num(summary[`level${l}Earnings`])).join('|');
     if (lastEarningsSig !== null && sig !== lastEarningsSig) loadHistory(true);
     lastEarningsSig = sig;
 }
 
 function startSummaryListeners(uid) {
+    // Commission levels from the admin panel (tiny node, live)
+    const offC = onValue(ref(db, 'settings/commission/levels'), (snap) => {
+        setCommission(snap.val());
+        commissionLoaded = true;
+        scheduleRender();
+    }, () => { setCommission(null); commissionLoaded = true; scheduleRender(); });
+    unsubscribers.push(offC);
     SUMMARY_FIELDS.forEach(field => {
         const off = onValue(ref(db, `users/${uid}/${field}`), (snap) => {
             summary[field] = snap.val();
