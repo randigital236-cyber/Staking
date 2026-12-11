@@ -1,4 +1,16 @@
 // ============================================================
+// RANK REWARD - v14 (11 Dec 2026)
+// v14: OWN-PACKAGE CONDITION REMOVED (needs Functions v3.2)
+//   - A rank reward needs ONLY Team Business now. The "Package Investment"
+//     bars and texts are gone (rank-config.js minPackage = 0).
+//   - EARNING LIMIT: if the server held a reward (status 'held'), the card
+//     shows "On Hold" with the paid part and the held part, and how it is
+//     released (after the member buys a new package). Held counts as done
+//     for claiming, so the page never asks the server again for it.
+//   - Firebase cost: the live listener on the member's whole packages list
+//     was removed (it was only needed for the package condition).
+//   - Team Business wording: no longer "5-level". Domain → .com.
+// ----- older notes -----
 // RANK REWARD - v10 (2026 redesign)
 // ============================================================
 // NEW RULE: a rank reward needs BOTH
@@ -43,7 +55,7 @@ import { initializeApp } from "firebase/app";
 import { getAuth, onAuthStateChanged, signOut } from "firebase/auth";
 import { getDatabase, ref, get, onValue, update, runTransaction, increment, query, orderByKey, startAt, endAt } from "firebase/database";
 import { getFunctions, httpsCallable } from "firebase/functions";
-import { RANK_LEVELS, calcPackageInvestment, rankByBusiness, rankStatus, STATE_LABELS } from "./rank-config.js?v=20261203";
+import { RANK_LEVELS, calcPackageInvestment, rankByBusiness, rankStatus, STATE_LABELS } from "./rank-config.js?v=20261211";
 
 // ============================================================
 // FIREBASE CONFIG (unchanged)
@@ -87,7 +99,7 @@ let teamBusiness = 0;
 let packageInvestment = { total: 0, count: 0 };
 let rewards = {};
 let serverOffset = 0;
-const ready = { tb: false, rw: false, pk: false };
+const ready = { tb: false, rw: false, pk: true };   // v14: packages no longer read
 let processing = false;
 let lastFailAt = 0;
 let started = false;
@@ -138,6 +150,12 @@ function daysLeftInMonth() {
 function isCompleted(key) {
     return !!(rewards && rewards[key] && rewards[key].status === 'completed');
 }
+// v14: held by the earning limit (part paid, rest on hold)
+function isHeld(key) {
+    return !!(rewards && rewards[key] && rewards[key].status === 'held');
+}
+// done = credited or held → never claimed again
+function isDone(key) { return isCompleted(key) || isHeld(key); }
 function randomToken() {
     return Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
 }
@@ -213,7 +231,7 @@ async function serverClaim() {
 
 async function processEligible() {
     if (!currentUserId) return;
-    const pending = RANK_LEVELS.filter((l) => l.reward > 0 && !isCompleted(l.key) &&
+    const pending = RANK_LEVELS.filter((l) => l.reward > 0 && !isDone(l.key) &&
         rankStatus(l, teamBusiness, packageInvestment.total, false).state === 'eligible' && !askedKeys.has(l.key));
     if (pending.length === 0) return;
     pending.forEach((l) => askedKeys.add(l.key));
@@ -262,7 +280,7 @@ const floor2 = (v) => Math.floor(num(v) * 100 + 1e-6) / 100;
 const round2 = (v) => Math.round(num(v) * 100) / 100;
 
 function isDiamond() {
-    return isCompleted(ROYALTY.rankKey);
+    return isDone(ROYALTY.rankKey);
 }
 
 // Daily company business of one month → { 'YYYY-MM-DD': amount }
@@ -511,9 +529,12 @@ function renderUI() {
 
     const current = rankByBusiness(teamBusiness);
     const rewardLevels = RANK_LEVELS.filter((l) => l.reward > 0);
-    const earned = rewardLevels.filter((l) => isCompleted(l.key));
-    const totalEarned = Object.values(rewards || {}).filter((r) => r && r.status === 'completed').reduce((s, r) => s + num(r.rewardAmount), 0);
-    const next = rewardLevels.find((l) => !isCompleted(l.key));
+    const earned = rewardLevels.filter((l) => isDone(l.key));
+    const recs = Object.values(rewards || {}).filter((r) => r && (r.status === 'completed' || r.status === 'held'));
+    const paidOf = (r) => (r.status === 'held' ? num(r.paidAmount) : num(r.rewardAmount));
+    const totalEarned = recs.reduce((s, r) => s + paidOf(r), 0);
+    const totalHeld = recs.filter((r) => r.status === 'held').reduce((s, r) => s + num(r.heldAmount), 0);
+    const next = rewardLevels.find((l) => !isDone(l.key));
     const nextSt = next ? rankStatus(next, teamBusiness, packageInvestment.total, false) : null;
 
     $('rankSummary').innerHTML = `
@@ -528,7 +549,9 @@ function renderUI() {
         </div>
         <div class="rk-hero-stats">
           <div class="rs"><div class="n">${money0(teamBusiness)}</div><div class="l">Team Business</div></div>
-          <div class="rs"><div class="n">${money0(packageInvestment.total)}</div><div class="l">Your package investment</div></div>
+          ${totalHeld > 0
+            ? `<div class="rs held"><div class="n">${money0(totalHeld)}</div><div class="l">On hold (earning limit)</div></div>`
+            : `<div class="rs"><div class="n">${earned.length} / ${rewardLevels.length}</div><div class="l">Rewards credited</div></div>`}
           <div class="rs gold"><div class="n">${money0(totalEarned)}</div><div class="l">Rank rewards earned</div></div>
         </div>
       </section>
@@ -536,17 +559,10 @@ function renderUI() {
       <section class="section rk-next">
         <div class="section-head"><h2><i class="bi bi-flag"></i>Next reward: ${escapeHtml(next.icon)} ${escapeHtml(next.rank)} — ${money0(next.reward)}</h2>
           <span class="st-pill st-${nextSt.state}">${escapeHtml(STATE_LABELS[nextSt.state])}</span></div>
-        <div class="two-bars">
-          <div>
-            <div class="bar-head"><span>Team Business</span><b>${money0(teamBusiness)} / ${money0(next.minBusiness)}</b></div>
-            ${bar(teamBusiness, next.minBusiness, nextSt.businessOk ? 'ok' : 'tb')}
-            <div class="bar-foot">${nextSt.businessOk ? '<span class="ok-t"><i class="bi bi-check-circle-fill"></i> Completed</span>' : `${money0(nextSt.businessLeft)} more Team Business needed`}</div>
-          </div>
-          <div>
-            <div class="bar-head"><span>Package Investment</span><b>${money0(packageInvestment.total)} / ${money0(next.minPackage)}</b></div>
-            ${bar(packageInvestment.total, next.minPackage, nextSt.packageOk ? 'ok' : 'pk')}
-            <div class="bar-foot">${nextSt.packageOk ? '<span class="ok-t"><i class="bi bi-check-circle-fill"></i> Completed</span>' : `${money0(nextSt.packageLeft)} more package investment needed • <a href="buy-package.html">Buy package</a>`}</div>
-          </div>
+        <div class="one-bar">
+          <div class="bar-head"><span>Team Business</span><b>${money0(teamBusiness)} / ${money0(next.minBusiness)}</b></div>
+          ${bar(teamBusiness, next.minBusiness, nextSt.businessOk ? 'ok' : 'tb')}
+          <div class="bar-foot">${nextSt.businessOk ? '<span class="ok-t"><i class="bi bi-check-circle-fill"></i> Completed — crediting…</span>' : `${money0(nextSt.businessLeft)} more Team Business needed`}</div>
         </div>
       </section>` : `
       <section class="section card-glass rk-done"><i class="bi bi-trophy-fill"></i> Congratulations! All rank rewards are credited.</section>`}
@@ -554,37 +570,35 @@ function renderUI() {
 
     $('rankList').innerHTML = rewardLevels.map((l) => {
         const done = isCompleted(l.key);
-        const st = rankStatus(l, teamBusiness, packageInvestment.total, done);
+        const held = isHeld(l.key);
+        const st = rankStatus(l, teamBusiness, 0, done);
+        const state = held ? 'held' : st.state;
+        const r = rewards[l.key] || {};
         return `
-          <div class="rk-card ${st.state}">
+          <div class="rk-card ${state}">
             <div class="rk-card-head">
               <div class="rk-ico">${escapeHtml(l.icon)}</div>
               <div class="rk-title"><b>${escapeHtml(l.rank)}</b><span>Reward ${money0(l.reward)} → Deposit Wallet</span></div>
-              <span class="st-pill st-${st.state}">${done ? '<i class="bi bi-check-circle-fill"></i> ' : ''}${escapeHtml(STATE_LABELS[st.state])}</span>
+              <span class="st-pill st-${state}">${done ? '<i class="bi bi-check-circle-fill"></i> ' : held ? '<i class="bi bi-pause-circle-fill"></i> ' : ''}${escapeHtml(STATE_LABELS[state])}</span>
             </div>
-            <div class="rk-bars">
+            <div class="rk-bars one">
               <div>
                 <div class="bar-head"><span>Team Business</span><b>${money0(Math.min(teamBusiness, l.minBusiness))} / ${money0(l.minBusiness)}</b></div>
                 ${bar(teamBusiness, l.minBusiness, st.businessOk ? 'ok' : 'tb')}
-                ${!done && !st.businessOk ? `<div class="bar-foot">${money0(st.businessLeft)} remaining</div>` : ''}
-              </div>
-              <div>
-                <div class="bar-head"><span>Package Investment</span><b>${money0(Math.min(packageInvestment.total, l.minPackage))} / ${money0(l.minPackage)}</b></div>
-                ${bar(packageInvestment.total, l.minPackage, st.packageOk ? 'ok' : 'pk')}
-                ${!done && !st.packageOk ? `<div class="bar-foot">${money0(st.packageLeft)} remaining</div>` : ''}
+                ${!done && !held && !st.businessOk ? `<div class="bar-foot">${money0(st.businessLeft)} remaining</div>` : ''}
               </div>
             </div>
-            ${done && rewards[l.key] ? `<div class="rk-credited"><i class="bi bi-calendar-check"></i> Credited ${escapeHtml(formatDateTime(rewards[l.key].creditedAt))}</div>` : ''}
+            ${held ? `<div class="rk-held"><i class="bi bi-info-circle"></i><span>Paid <b>${money(num(r.paidAmount))}</b> • On hold <b>${money(num(r.heldAmount))}</b><br>Your earning limit is reached. The held amount is paid automatically after you buy a new package. <a href="buy-package.html">Buy package</a> • <a href="earning-overview.html">Earning Overview</a></span></div>` : ''}
+            ${done && r.creditedAt ? `<div class="rk-credited"><i class="bi bi-calendar-check"></i> Credited ${escapeHtml(formatDateTime(r.creditedAt))}</div>` : ''}
           </div>`;
     }).join('');
 
-    const history = Object.values(rewards || {}).filter((r) => r && r.status === 'completed')
-        .sort((a, b) => num(b.creditedAt) - num(a.creditedAt));
+    const history = recs.slice().sort((a, b) => num(b.creditedAt) - num(a.creditedAt));
     $('rankHistory').innerHTML = history.length ? history.map((r) => `
         <div class="h-item">
           <div class="h-ico">🏆</div>
           <div class="h-main"><b>${escapeHtml(r.rank || r.rankKey)}</b><span>${escapeHtml(formatDateTime(r.creditedAt))}</span></div>
-          <div class="h-amt">+${money0(r.rewardAmount)}</div>
+          <div class="h-amt">+${r.status === 'held' ? money(num(r.paidAmount)) : money0(r.rewardAmount)}${r.status === 'held' ? `<small class="h-held">${money(num(r.heldAmount))} on hold</small>` : ''}</div>
         </div>`).join('') : '<div class="empty"><i class="bi bi-trophy"></i>No rank rewards yet.</div>';
 }
 
@@ -627,11 +641,6 @@ async function loadRankData(userId) {
         refresh();
     }, (error) => { console.error('teamBusiness listener error:', error); ready.tb = true; refresh(); }));
 
-    unsubscribers.push(onValue(ref(db, `users/${userId}/packages`), (snap) => {
-        packageInvestment = calcPackageInvestment(snap.exists() ? snap.val() : {});
-        ready.pk = true;
-        refresh();
-    }, (error) => { console.error('packages listener error:', error); ready.pk = true; refresh(); }));
 
     unsubscribers.push(onValue(ref(db, `rankRewards/${userId}`), (snap) => {
         rewards = snap.exists() ? (snap.val() || {}) : {};
