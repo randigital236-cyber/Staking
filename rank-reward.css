@@ -125,3 +125,13 @@
 .ry-table td{padding:9px 12px;border-top:1px solid var(--rnd-border);font-variant-numeric:tabular-nums;white-space:nowrap}
 @media (max-width:900px){.ry-pool{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:520px){.ry-card{padding:16px}.ry-stats{grid-template-columns:minmax(0,1fr)}}
+
+/* v14: single Team Business bar + On Hold state */
+.one-bar{max-width:640px}
+.rk-bars.one{grid-template-columns:minmax(0,1fr)!important}
+.st-pill.st-held{background:rgba(251,191,36,.14);color:#fbbf24}
+.rk-card.held{border-color:rgba(251,191,36,.35)}
+.rk-held{display:flex;gap:8px;margin-top:12px;padding:10px 12px;border-radius:10px;background:rgba(251,191,36,.08);color:#fcd34d;font-size:.8rem;line-height:1.5}
+.rk-held a{color:#fbbf24;font-weight:700}
+.rs.held .n{color:#fbbf24}
+.h-held{display:block;font-size:.7rem;color:#fbbf24;font-weight:600}
