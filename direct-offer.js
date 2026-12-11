@@ -1,14 +1,27 @@
 // ============================================================
-// DIRECT-OFFER.JS — v5 (2026 redesign)
+// DIRECT-OFFER.JS — v6 (Christmas Offer 2026, settings from Firebase)
 // ------------------------------------------------------------
-// HOW TO RUN AN OFFER (owner):
-//   1. Add / edit the campaign in CAMPAIGNS below (id, name, dates, tiers).
-//   2. Set ACTIVE_CAMPAIGN_ID to that id. The page then shows the offer.
-//   3. withdrawOpen: true  → after the end date users can request payout.
-//      withdrawOpen: false → rewards are shown but withdrawal stays closed.
-//   ACTIVE_CAMPAIGN_ID = null → "Coming Soon" page (same as the live site now)
-//   plus each user's own offer withdrawal history (read-only).
+// HOW TO RUN AN OFFER (owner) — NO code change, NO rules change:
+//   Open "Direct Offer Admin" → Offer Settings. Set name, % reward,
+//   start, end, withdrawal date, then "Show on website". Saved in Firebase:
+//     direct_offer/active          = id of the offer shown (or empty)
+//     direct_offer/list/{id}       = name (for past history)
+//     direct_offer/{id}/config     = { name, title, percent, start, end,
+//                                      withdrawFrom, withdrawOpen, minWithdraw }
+//   No active offer → "Coming Soon" page + the user's past offer withdrawals.
 //
+// v6 changes (vs v5):
+//   - Reward = config.percent (e.g. 10%) of EVERY package bought by the
+//     user's DIRECT referrals between start and end. No minimum, no tiers.
+//     Shown at once on this page (auto refresh every 2 min) and saved in
+//     Firebase (direct_offer/{id}/purchases + user_claims) for the admin.
+//   - Withdrawal opens automatically at withdrawFrom (e.g. 26 Dec 00:00).
+//   - Referral commission is not touched — the offer reward is extra.
+//   - Data paths are the same as before, under direct_offer/{id}/.
+//   - The Firebase rule is GENERAL (direct_offer/$offer) and reads the same
+//     config, so a new offer never needs a rule change.
+//
+// (v5 notes)
 // v5 changes (vs v4):
 //   [COST]   Rewards come from users/{uid}/directReferrals + each member's
 //            packages node only. v4 live-listened to the FULL user node of
@@ -44,38 +57,30 @@ const auth = getAuth(app);
 const db = getDatabase(app);
 
 // ============================================================
-// 🎯 OFFER CONFIG  (owner edits only this block)
+// 🎯 OFFER — read from Firebase (set in Direct Offer Admin → Offer Settings)
 // ============================================================
-const CAMPAIGNS = [
-    {
-        id: "bumper_referral_offer_2026",
-        name: "Bumper Referral Offer 2026",
-        start: "2026-11-20T00:00:00+05:30",
-        end: "2026-11-25T23:59:59.999+05:30",
-        withdrawOpen: false,
-        minWithdraw: 1,
-        tiers: [
-            { min: 50, max: 100, reward: 10, key: "50", label: "$50 – $99" },
-            { min: 100, max: 200, reward: 20, key: "100", label: "$100 – $199" },
-            { min: 200, max: 500, reward: 40, key: "200", label: "$200 – $499" },
-            { min: 500, max: 1000, reward: 80, key: "500", label: "$500 – $999" },
-            { min: 1000, max: Infinity, reward: 200, key: "1000", label: "$1,000+" }
-        ]
-    }
-];
-const ACTIVE_CAMPAIGN_ID = null;      // e.g. "bumper_referral_offer_2026"
-// ============================================================
+const OFFER_ROOT = "direct_offer";
+// Built-in offer: shown when Firebase has no offer setting yet
+// (admin page not opened yet / rules not published). Admin settings win.
+const DEFAULT_OFFER = {
+    id: "christmas_2026", name: "Christmas Offer 2026", title: "🎄 Christmas Offer",
+    percent: 10, minPackage: 0, minWithdraw: 1,
+    start: Date.parse("2026-12-15T00:00:00+05:30"),
+    end: Date.parse("2026-12-25T23:59:59.999+05:30"),
+    withdrawFrom: Date.parse("2026-12-26T00:00:00+05:30"),
+    withdrawOpen: true,
+    showUntil: Date.parse("2027-01-31T23:59:59+05:30")   // built-in offer page disappears after this
+};
 
-const DOMAIN = "https://staking.randigital.in";
+const DOMAIN = "https://staking.rndrandigital.com";
 const AUTO_REFRESH_MS = 2 * 60 * 1000;      // while the offer is running
 const FINAL_CACHE_MS = 30 * 60 * 1000;      // after it ended
 const BATCH = 10;
 
 const $ = (id) => document.getElementById(id);
-const C = CAMPAIGNS.find((c) => c.id === ACTIVE_CAMPAIGN_ID) || null;
-const P = C ? C.id : null;
-const START = C ? new Date(C.start).getTime() : 0;
-const END = C ? new Date(C.end).getTime() : 0;
+let C = null;          // active offer config
+let P = null;          // Firebase path of the offer: direct_offer/{id}
+let START = 0, END = 0, WFROM = 0;
 
 let uid = null;
 let me = {};
@@ -134,10 +139,41 @@ async function copyText(text, label) {
     catch { showToast("Copy failed. Please copy manually.", "error"); }
 }
 
+const PCT_KEY = "pct";
 function tierFor(amount) {
     const a = num(amount);
-    if (!C || a < C.tiers[0].min) return null;
-    return C.tiers.find((t) => a >= t.min && a < t.max) || null;
+    if (!C || a <= 0 || a < num(C.minPackage)) return null;
+    return { key: PCT_KEY, reward: round2(a * C.percent / 100), label: `${C.percent}% of package` };
+}
+
+function withdrawOpenNow() {
+    return !!(C && C.withdrawOpen !== false && now() >= WFROM);
+}
+
+// Active offer from Firebase → null when none / not set up
+function builtInOffer() {
+    return now() <= DEFAULT_OFFER.showUntil ? { ...DEFAULT_OFFER } : null;
+}
+async function loadActiveOffer() {
+    let id = null;
+    try {
+        id = (await get(ref(db, `${OFFER_ROOT}/active`))).val();
+    } catch (e) {
+        console.warn("Offer setting not readable (rules not published yet?):", e.message);
+        return builtInOffer();
+    }
+    if (id === null || id === undefined) return builtInOffer();          // never set up → built-in offer
+    if (typeof id !== "string" || id === "none" || !/^[a-z0-9_]{3,40}$/.test(id)) return null;   // admin turned it off
+    let cfg = null;
+    try { cfg = (await get(ref(db, `${OFFER_ROOT}/${id}/config`))).val(); } catch (_) { cfg = null; }
+    if (!cfg && id === DEFAULT_OFFER.id) return builtInOffer();
+    if (!cfg || !(num(cfg.percent) > 0) || !(num(cfg.start) > 0) || !(num(cfg.end) > num(cfg.start))) return null;
+    return {
+        id, name: String(cfg.name || "Direct Offer"), title: String(cfg.title || cfg.name || "Direct Offer"),
+        percent: num(cfg.percent), minPackage: num(cfg.minPackage), minWithdraw: num(cfg.minWithdraw) || 1,
+        start: num(cfg.start), end: num(cfg.end), withdrawFrom: num(cfg.withdrawFrom) || num(cfg.end) + 1,
+        withdrawOpen: cfg.withdrawOpen !== false
+    };
 }
 
 function campaignStatus() {
@@ -210,10 +246,9 @@ async function loadMembers() {
 }
 
 function compute(members) {
-    const counts = {}, breakdown = {};
-    C.tiers.forEach((t) => { counts[t.key] = 0; breakdown[t.key] = 0; });
+    const counts = { [PCT_KEY]: 0 }, breakdown = { [PCT_KEY]: 0 };
     const purchases = [];
-    let total = 0;
+    let total = 0, business = 0;
     for (const [buyerUid, m] of Object.entries(members)) {
         for (const [pkgId, pkg] of Object.entries(m.packages || {})) {
             if (!pkg || (pkg.status !== "active" && pkg.status !== "completed") || pkg.refunded === true) continue;
@@ -223,13 +258,14 @@ function compute(members) {
             const t = toMillis(pkg.purchaseDate || pkg.timestamp || pkg.createdAt);
             if (isNaN(t) || t < START || t > END) continue;
             counts[tier.key]++;
+            business += amt;
             breakdown[tier.key] += tier.reward;
             total += tier.reward;
             purchases.push({ purchaseId: `${buyerUid}_${pkgId}`, buyerUid, buyerName: m.name, amt, tier, time: t });
         }
     }
     purchases.sort((a, b) => b.time - a.time);
-    return { total: round2(total), counts, breakdown, purchases };
+    return { total: round2(total), business: round2(business), counts, breakdown, purchases };
 }
 
 // Audit records for the admin page (same paths as v4, written once per purchase)
@@ -257,7 +293,7 @@ async function writeAudit(purchases) {
     } catch (e) { console.warn("Audit write skipped:", e.message); }
 }
 
-const cacheKey = () => `offer_sync_v5_${P}_${uid}`;
+const cacheKey = () => `offer_sync_v6_${P}_${uid}`;
 function readCache() {
     try { const c = JSON.parse(localStorage.getItem(cacheKey()) || "null"); return c && c.earned && typeof c.time === "number" ? c : null; } catch { return null; }
 }
@@ -324,7 +360,7 @@ function listenWithdrawals() {
 function openConfirm() {
     if (me.isBanned) return showToast("Your account is blocked. Please contact support.", "error");
     if (campaignStatus() !== "ENDED") return showToast("Withdrawals open after the offer ends.", "error");
-    if (!C.withdrawOpen) return showToast("Offer withdrawals are not open yet.", "error");
+    if (!withdrawOpenNow()) return showToast(`Offer withdrawals open on ${fDateTime(WFROM)}.`, "error");
     if (!rewardsReady) return showToast("Calculating your rewards, please wait.", "error");
     const b = balances();
     if (b.open) return showToast("You already have a request in progress.", "error");
@@ -350,7 +386,7 @@ async function submitWithdrawal() {
         const addr = $("offerAddress").value.trim();
         const amt = round2(parseFloat($("offerAmount").value || 0));
         const b = balances();
-        if (campaignStatus() !== "ENDED" || !C.withdrawOpen || !isAddr(addr) || !amt || amt > b.withdrawable + 1e-9 || b.open) {
+        if (campaignStatus() !== "ENDED" || !withdrawOpenNow() || !isAddr(addr) || !amt || amt > b.withdrawable + 1e-9 || b.open) {
             showToast("Request not allowed. Please refresh and try again.", "error");
             return;
         }
@@ -372,14 +408,14 @@ async function submitWithdrawal() {
 
         const date = new Date(ts).toISOString().split("T")[0];
         const userTx = {
-            type: "bumper_offer_withdrawal", subtype: `${C.name} Withdrawal`, amount: amt, currency: "USDT",
+            type: "direct_offer_withdrawal", subtype: `${C.name} Withdrawal`, amount: amt, currency: "USDT",
             network: "BEP-20 / BNB Smart Chain", status: "pending", walletAddress: addr, withdrawalId, timestamp: ts, date,
             description: `${C.name} Withdrawal of $${amt} USDT (BEP-20)`, txId, txHash: null
         };
         try {
             await update(ref(db), {
                 [`${P}/withdrawals/${withdrawalId}`]: {
-                    campaignName: C.name, campaignId: P, type: "bumper_offer_withdrawal", asset: "USDT", network: "BEP-20 / BNB Smart Chain",
+                    campaignName: C.name, campaignId: P, type: "direct_offer_withdrawal", asset: "USDT", network: "BEP-20 / BNB Smart Chain",
                     amount: amt, status: "pending", userId: uid, username: me.username || me.name || uid, email: me.email || null,
                     referralCode: me.refCode || null, walletAddress: addr, requestedAt: ts, withdrawalId, transactionId: txId,
                     earnedAtRequest: earned.total, paidBeforeRequest: b.paid
@@ -417,7 +453,7 @@ function buildOfferShell() {
         <div class="of-hero-main">
             <span class="of-status" id="ofStatus"></span>
             <h2>${esc(C.name)}</h2>
-            <p class="text-muted">Earn a fixed USDT reward for every package your <b>direct referrals</b> buy between <b>${esc(fDate(START))}</b> and <b>${esc(fDate(END))}</b> (India time).</p>
+            <p class="text-muted">Get <b>${C.percent}% extra</b> of every package your <b>direct referrals</b> buy between <b>${esc(fDate(START))}</b> and <b>${esc(fDate(END))}</b> (India time). Every package counts${C.minPackage > 0 ? ` from $${fmt(C.minPackage)}` : " — no minimum"}. Your normal referral commission stays the same. Withdrawal opens on <b>${esc(fDate(WFROM))}</b>.</p>
             <div class="of-count" id="ofCount" aria-live="polite">
                 <div><b id="cdD">00</b><span>Days</span></div><div><b id="cdH">00</b><span>Hours</span></div>
                 <div><b id="cdM">00</b><span>Min</span></div><div><b id="cdS">00</b><span>Sec</span></div>
@@ -442,10 +478,11 @@ function buildOfferShell() {
     <section class="of-grid">
         <div class="of-col">
             <div class="card-glass">
-                <div class="section-head"><h2><i class="bi bi-trophy"></i>Reward per package</h2></div>
+                <div class="section-head"><h2><i class="bi bi-gift"></i>${C.percent}% on every direct package</h2></div>
                 <div class="of-tiers">
-                    <div class="of-tier head"><span>Package bought</span><span>Reward</span><span>You got</span></div>
-                    ${C.tiers.map((t) => `<div class="of-tier"><span>${esc(t.label)}</span><b>$${t.reward}</b><span id="bd${esc(t.key)}">0 × = $0</span></div>`).join("")}
+                    <div class="of-tier head"><span>Direct referral buys</span><span>You get</span><span></span></div>
+                    ${[10, 50, 100, 500, 1000].filter((a) => a >= num(C.minPackage)).map((a) => `<div class="of-tier"><span>$${a.toLocaleString("en-US")} package</span><b>$${fmt(a * C.percent / 100)}</b><span></span></div>`).join("")}
+                    <div class="of-tier"><span><b>Your direct business in the offer</b></span><b id="ofBusiness">$0.00</b><span id="ofBusinessNote"></span></div>
                 </div>
             </div>
             <div class="card-glass">
@@ -517,13 +554,11 @@ function renderOffer() {
     $("stPaid").textContent = `$${fmt(b.paid)}`;
     $("stPending").textContent = `$${fmt(b.pending)}`;
     $("stAvail").textContent = `$${fmt(b.withdrawable)}`;
-    C.tiers.forEach((t) => {
-        const el = $("bd" + t.key);
-        if (el) el.textContent = `${num((earned.counts || {})[t.key])} × = $${fmt((earned.breakdown || {})[t.key])}`;
-    });
+    $("ofBusiness").textContent = rewardsReady ? `$${fmt(earned.business)}` : "…";
+    $("ofBusinessNote").textContent = rewardsReady ? `= $${fmt(earned.total)} reward` : "";
 
     $("ofPurchases").innerHTML = earned.purchases && earned.purchases.length
-        ? earned.purchases.map((p) => `<div class="p-item"><div><b>${esc(p.buyerName || p.buyerUid.slice(0, 10))}</b><small>${esc(fDateTime(p.time))}</small></div><div class="p-amt">$${fmt(p.amt)}<span>+$${p.tier.reward}</span></div></div>`).join("")
+        ? earned.purchases.map((p) => `<div class="p-item"><div><b>${esc(p.buyerName || p.buyerUid.slice(0, 10))}</b><small>${esc(fDateTime(p.time))}</small></div><div class="p-amt">$${fmt(p.amt)}<span>+$${fmt(p.tier.reward)}</span></div></div>`).join("")
         : '<div class="empty"><i class="bi bi-people"></i>No eligible purchases yet</div>';
 
     const hist = Object.entries(withdrawalsData).map(([id, w]) => ({ id, ...(w || {}) })).sort((a, b2) => num(b2.requestedAt) - num(a.requestedAt));
@@ -534,8 +569,9 @@ function renderOffer() {
     let info, canForm = false;
     if (me.isBanned) info = ["error", "Your account is blocked. Please contact support."];
     else if (status === "UPCOMING") info = ["muted", "The offer has not started yet."];
-    else if (status === "ACTIVE") info = ["muted", `Withdrawals open after the offer ends (${fDate(END)}).`];
-    else if (!C.withdrawOpen) info = ["muted", "Offer withdrawals are not open yet. Please check back later."];
+    else if (status === "ACTIVE") info = ["muted", `Withdrawals open on ${fDateTime(WFROM)} (after the offer ends on ${fDate(END)}).`];
+    else if (C.withdrawOpen === false) info = ["muted", "Offer withdrawals are not open yet. Please check back later."];
+    else if (!withdrawOpenNow()) info = ["muted", `Withdrawals open on ${fDateTime(WFROM)}.`];
     else if (!rewardsReady) info = ["muted", "Calculating your final reward..."];
     else if (b.open) info = ["warn", `Your request of $${fmt(b.open.amount)} is ${String(b.open.status || "pending").toLowerCase()}. Please wait for the admin.`];
     else if (b.withdrawable >= min) { info = ["ok", `You can withdraw up to $${fmt(b.withdrawable)} USDT.`]; canForm = true; }
@@ -546,9 +582,13 @@ function renderOffer() {
     $("ofForm").hidden = !canForm;
 }
 
+let lastWOpen = null;
 function tickCountdown() {
     if (!C || !$("cdD")) return;
     const status = campaignStatus();
+    const wOpen = withdrawOpenNow();
+    if (lastWOpen !== null && wOpen !== lastWOpen) renderOffer();
+    lastWOpen = wOpen;
     if (status !== lastStatus) {
         const prev = lastStatus;
         lastStatus = status;
@@ -559,7 +599,7 @@ function tickCountdown() {
     const target = status === "UPCOMING" ? START : END;
     const diff = Math.max(0, target - t);
     $("ofCount").hidden = status === "ENDED";
-    $("ofCountLabel").textContent = status === "UPCOMING" ? "until the offer starts" : status === "ACTIVE" ? "left in the offer" : `Ended on ${fDate(END)}`;
+    $("ofCountLabel").textContent = status === "UPCOMING" ? `until the offer starts on ${fDateTime(START)}` : status === "ACTIVE" ? `left in the offer • ends ${fDateTime(END)}` : `Ended on ${fDate(END)} • withdrawal ${withdrawOpenNow() ? "open now" : "opens " + fDateTime(WFROM)}`;
     const p = (n) => String(n).padStart(2, "0");
     $("cdD").textContent = p(Math.floor(diff / 86400000));
     $("cdH").textContent = p(Math.floor((diff % 86400000) / 3600000));
@@ -584,11 +624,13 @@ async function renderComingSoon() {
         <div id="pastHistory"></div>
     </section>`;
     try {
-        const snaps = await Promise.all(CAMPAIGNS.map((c) => get(ref(db, `${c.id}/user_withdrawals/${uid}`)).catch(() => null)));
+        const list = Object.entries((await get(ref(db, `${OFFER_ROOT}/list`)).catch(() => null))?.val() || {})
+            .filter(([id]) => /^[a-z0-9_]{3,40}$/.test(id)).slice(-12);
+        const snaps = await Promise.all(list.map(([id]) => get(ref(db, `${OFFER_ROOT}/${id}/user_withdrawals/${uid}`)).catch(() => null)));
         const all = [];
         snaps.forEach((s, i) => {
             const v = (s && s.val()) || {};
-            Object.entries(v).forEach(([id, w]) => all.push({ id, campaignName: CAMPAIGNS[i].name, ...(w || {}) }));
+            Object.entries(v).forEach(([id, w]) => all.push({ id, campaignName: String(list[i][1] || ""), ...(w || {}) }));
         });
         if (all.length) {
             all.sort((a, b) => num(b.requestedAt) - num(a.requestedAt));
@@ -615,9 +657,17 @@ onAuthStateChanged(auth, async (user) => {
             setTimeout(() => window.location.replace("login.html"), 1500);
             return;
         }
-        if (!C) { await renderComingSoon(); return; }
-
         await initServerTime();
+        C = await loadActiveOffer().catch((e) => { console.warn("Offer settings not readable:", e.message); return builtInOffer(); });
+        if (!C) { await renderComingSoon(); return; }
+        P = `${OFFER_ROOT}/${C.id}`;
+        START = C.start; END = C.end; WFROM = C.withdrawFrom;
+        const h = document.querySelector(".topbar-title h1");
+        if (h) h.textContent = C.title;
+        const sub = document.querySelector(".topbar-title .topbar-sub");
+        if (sub) sub.textContent = `${C.percent}% extra on every direct package • ${fDate(START)} – ${fDate(END)}`;
+        document.title = `${C.name} - RND Staking`;
+
         lastStatus = campaignStatus();
         buildOfferShell();
         const c = campaignStatus() === "ENDED" ? readCache() : null;
