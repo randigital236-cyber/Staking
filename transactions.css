@@ -57,6 +57,7 @@
 .fee-line{font-size:.78rem;color:var(--rnd-muted);margin-top:4px}
 .fee-line b{color:var(--rnd-mint)}
 .fee-line.ok{color:var(--rnd-green)}
+.fee-line.warn b{color:#fbbf24}
 .swap-line{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:4px;font-size:.82rem;font-weight:700}
 .swap-line .neg{color:var(--rnd-red)}
 .swap-line .pos{color:var(--rnd-green)}
