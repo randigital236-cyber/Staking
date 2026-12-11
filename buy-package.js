@@ -47,6 +47,16 @@
 //   same attempt can never buy twice).
 // - Same plans, same numbers, same design, same history.
 //
+// v6 (11 Dec 2026): FIXED WALLET (needs Functions v3.2)
+// - New 5th plan "12 Months Fixed": 100% bonus, minimum $10 (plan 'fixed12').
+// - 6 Months Fixed stays 40%. Fixed plans are shown in their own row.
+// - New Fixed packages put ALL RND in the member's Fixed Wallet (shown on
+//   the dashboard). No daily release; after maturity the company releases
+//   it to the RND Wallet. No release schedule is shown here.
+// - Fixed packages bought before v6 keep their old text (unlock date,
+//   everything released on that day).
+// - Footer domain → staking.rndrandigital.com.
+//
 // v5 (8 Dec 2026): 6 MONTHS FIXED PACKAGE
 // - New 4th plan "6 Months Fixed": 40% bonus, minimum $10, no maximum.
 //   All RND stays locked 180 days, then 100% is released in one go to the
@@ -88,8 +98,9 @@ const PLANS = [
     { id: '6months',  name: '6 Months Plan',  days: 180, bonus: 25,  minAmount: 10,  css: 'p6' },
     { id: '12months', name: '12 Months Plan', days: 365, bonus: 60,  minAmount: 100, css: 'p12' },
     { id: '18months', name: '18 Months Plan', days: 540, bonus: 100, minAmount: 200, css: 'p18' },
-    // v5: FIXED — locked 180 days, then ALL RND released at once (server: plan 'fixed6')
-    { id: 'fixed6',   name: '6 Months Fixed', days: 180, bonus: 40,  minAmount: 10,  css: 'pfx', fixed: true }
+    // FIXED (v6): all RND → Fixed Wallet, released by the company after maturity
+    { id: 'fixed6',   name: '6 Months Fixed',  days: 180, bonus: 40,  minAmount: 10,  css: 'pfx',   fixed: true },
+    { id: 'fixed12',  name: '12 Months Fixed', days: 365, bonus: 100, minAmount: 10,  css: 'pfx12', fixed: true, isNew: true }
 ];
 
 // ============================================================
@@ -375,7 +386,7 @@ function breakdownHtml(v, forConfirm) {
     if (v.staking && v.staking.totalRND > 0) {
         rows.push(`<div class="bp-row rnd"><span class="k">You will receive</span><span class="v">${fmtRnd(v.staking.totalRND, 2)}<small>${fmtRnd(v.staking.baseRND, 2)} + ${selectedPlan.bonus}% bonus</small></span></div>`);
         if (selectedPlan.fixed) {
-            rows.push(`<div class="bp-row rnd"><span class="k">Release</span><span class="v">All on ${escapeHtml(unlockDateText(Date.now(), selectedPlan.days))}<small>locked ${selectedPlan.days} days, then 100% to RND Wallet</small></span></div>`);
+            rows.push(`<div class="bp-row rnd"><span class="k">Goes to</span><span class="v">Fixed Wallet<small>matures ${escapeHtml(unlockDateText(Date.now(), selectedPlan.days))} • no daily release</small></span></div>`);
         } else {
             rows.push(`<div class="bp-row rnd"><span class="k">Daily release</span><span class="v">${fmtRnd(v.staking.dailyRelease)}<small>for ${selectedPlan.days} days, from tomorrow</small></span></div>`);
         }
@@ -451,6 +462,7 @@ function packageCardHtml(p) {
     const progress = total > 0 ? Math.min(100, released / total * 100) : 0;
     const active = p.status === 'active';
     const isFixed = p.releaseType === 'fixed';
+    const isFixedWallet = isFixed && p.releaseMode === 'admin';   // v6: Fixed Wallet package
     const daysLeft = isFixed ? fixedDaysLeft(p) : 0;
     const lockPct = isFixed ? (active ? Math.min(100, Math.max(0, (1 - daysLeft / (num(p.planDays) || 180)) * 100)) : 100) : 0;
     const paid = [];
@@ -472,7 +484,8 @@ function packageCardHtml(p) {
             ? `<div class="pkg-progress fixed" title="${lockPct.toFixed(1)}% of lock time passed"><i style="width:${lockPct.toFixed(2)}%"></i></div>`
             : `<div class="pkg-progress" title="${progress.toFixed(1)}% released"><i style="width:${progress.toFixed(2)}%"></i></div>`}
         <div class="pkg-meta">
-          ${isFixed && active ? `<span>Unlocks <b>${escapeHtml(fixedUnlockText(p))}</b></span><span><b>${daysLeft}</b> day${daysLeft === 1 ? '' : 's'} left</span>` : ''}
+          ${isFixedWallet && active ? `<span>In Fixed Wallet</span><span>${daysLeft > 0 ? `Matures <b>${escapeHtml(fixedUnlockText(p))}</b></span><span><b>${daysLeft}</b> day${daysLeft === 1 ? '' : 's'} left` : '<b>Matured</b>'}</span>` : ''}
+          ${isFixed && !isFixedWallet && active ? `<span>Unlocks <b>${escapeHtml(fixedUnlockText(p))}</b></span><span><b>${daysLeft}</b> day${daysLeft === 1 ? '' : 's'} left</span>` : ''}
           <span>Released <b>${fmtRnd(released, 2)}</b> (${progress.toFixed(1)}%)</span>
           ${remaining > 0 ? `<span>Remaining <b>${fmtRnd(remaining, 2)}</b></span>` : ''}
           ${p.dailyRelease ? `<span>Daily <b>${fmtRnd(p.dailyRelease)}</b></span>` : ''}
@@ -502,6 +515,30 @@ function renderHistory() {
     $('loadMorePkgs')?.addEventListener('click', () => { historyShown += HISTORY_PAGE; renderHistory(); });
 }
 
+// One plan card (daily or fixed)
+function planCardHtml(plan) {
+              const ex = calculateStaking(plan.minAmount, rndPrice, plan);
+              return `
+              <button type="button" class="plan-card ${plan.css}" data-plan-id="${plan.id}" aria-pressed="false">
+                <span class="pc-check"><i class="bi bi-check-lg"></i></span>
+                <span class="pc-name">${escapeHtml(plan.name)}</span>
+                <span class="pc-bonus">${plan.bonus}%<small>bonus</small></span>
+                <span class="pc-min">Minimum <b>$${plan.minAmount}</b> • ${plan.days} days</span>
+                ${plan.isNew ? '<span class="pc-new">NEW</span>' : ''}
+                <ul>
+                  <li><i class="bi bi-check-circle-fill"></i>${plan.bonus}% bonus RND</li>
+                  ${plan.fixed ? `
+                  <li><i class="bi bi-check-circle-fill"></i>All RND in your Fixed Wallet</li>
+                  <li><i class="bi bi-check-circle-fill"></i>Matures after ${plan.days} days</li>
+                  <li><i class="bi bi-check-circle-fill"></i>No daily release</li>` : `
+                  <li><i class="bi bi-check-circle-fill"></i>Fixed daily release</li>
+                  <li><i class="bi bi-check-circle-fill"></i>${plan.days} days lock</li>
+                  <li><i class="bi bi-check-circle-fill"></i>Pending release support</li>`}
+                </ul>
+                <span class="pc-example">$${plan.minAmount} → <b>${fmtRnd(ex.totalRND, 2)}</b> • ${plan.fixed ? 'Fixed Wallet' : `Daily <b>${fmtRnd(ex.dailyRelease)}</b>`}</span>
+              </button>`;
+}
+
 function renderPage() {
     $('packageContent').innerHTML = `
       <section class="bp-wallets" aria-label="Wallet balances">
@@ -512,29 +549,13 @@ function renderPage() {
 
       <section class="section">
         <div class="section-head"><h2><i class="bi bi-layers"></i>1. Choose a plan</h2><span class="text-muted" style="font-size:.82rem">1 RND = $${num(rndPrice).toFixed(4)}</span></div>
-        <div class="plan-grid">
-          ${PLANS.map((plan) => {
-              const ex = calculateStaking(plan.minAmount, rndPrice, plan);
-              return `
-              <button type="button" class="plan-card ${plan.css}" data-plan-id="${plan.id}" aria-pressed="false">
-                <span class="pc-check"><i class="bi bi-check-lg"></i></span>
-                <span class="pc-name">${escapeHtml(plan.name)}</span>
-                <span class="pc-bonus">${plan.bonus}%<small>bonus</small></span>
-                <span class="pc-min">Minimum <b>$${plan.minAmount}</b> • ${plan.days} days</span>
-                ${plan.fixed ? '<span class="pc-new">NEW</span>' : ''}
-                <ul>
-                  <li><i class="bi bi-check-circle-fill"></i>${plan.bonus}% bonus RND</li>
-                  ${plan.fixed ? `
-                  <li><i class="bi bi-check-circle-fill"></i>Locked ${plan.days} days</li>
-                  <li><i class="bi bi-check-circle-fill"></i>100% released on day ${plan.days}</li>
-                  <li><i class="bi bi-check-circle-fill"></i>Then swap to USDT or withdraw RND</li>` : `
-                  <li><i class="bi bi-check-circle-fill"></i>Fixed daily release</li>
-                  <li><i class="bi bi-check-circle-fill"></i>${plan.days} days lock</li>
-                  <li><i class="bi bi-check-circle-fill"></i>Pending release support</li>`}
-                </ul>
-                <span class="pc-example">$${plan.minAmount} → <b>${fmtRnd(ex.totalRND, 2)}</b> • ${plan.fixed ? `All on day <b>${plan.days}</b>` : `Daily <b>${fmtRnd(ex.dailyRelease)}</b>`}</span>
-              </button>`;
-          }).join('')}
+        <div class="plan-group-title"><i class="bi bi-calendar2-check"></i>Daily release plans</div>
+        <div class="plan-grid daily">
+          ${PLANS.filter((p) => !p.fixed).map(planCardHtml).join('')}
+        </div>
+        <div class="plan-group-title fixed"><i class="bi bi-safe"></i>Fixed plans <small>• all RND goes to your Fixed Wallet</small></div>
+        <div class="plan-grid fixed">
+          ${PLANS.filter((p) => p.fixed).map(planCardHtml).join('')}
         </div>
       </section>
 
@@ -681,7 +702,7 @@ async function confirmPurchase() {
         closeConfirm();
         attempt = null;
         showToast(selectedPlan.fixed
-            ? `${selectedPlan.name} purchased! ${fmtRnd(staking.totalRND, 2)} locked till ${unlockDateText(Date.now(), selectedPlan.days)}, then fully released.`
+            ? `${selectedPlan.name} purchased! ${fmtRnd(staking.totalRND, 2)} added to your Fixed Wallet.`
             : `${selectedPlan.name} purchased! ${fmtRnd(staking.totalRND, 2)} locked. Daily release ${fmtRnd(staking.dailyRelease)} starts tomorrow.`, 'success');
 
         // Commission + royalty business were done by the server in the same request
@@ -776,7 +797,7 @@ onAuthStateChanged(auth, async (user) => {
         renderPage();
         attachLive(user.uid);
 
-        // Pre-select a plan from ?plan=6months / 12months / 18months / fixed6
+        // Pre-select a plan from ?plan=6months / 12months / 18months / fixed6 / fixed12
         const pre = new URLSearchParams(location.search).get('plan');
         if (pre && PLANS.some((p) => p.id === pre)) selectPlan(pre);
     } catch (error) {
