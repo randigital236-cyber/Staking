@@ -4,16 +4,17 @@
 // Change a number here and BOTH pages use the new value.
 //
 //  minBusiness = required Team Business (USDT)       — unchanged
-//  minPackage  = required own cumulative package investment (USDT) — NEW
+//  minPackage  = own package condition — REMOVED 11 Dec 2026 (0 for every rank).
+//                The earning limit (admin panel) now controls rank rewards.
 //  reward      = reward credited ONCE to the Deposit Wallet — unchanged
 // ============================================================
 export const RANK_LEVELS = [
     { key: 'member',          rank: 'Member',           minBusiness: 0,      minPackage: 0,   reward: 0,    icon: '👤', order: 0 },
-    { key: 'executive',       rank: 'Executive',        minBusiness: 3000,   minPackage: 100, reward: 100,  icon: '📈', order: 1 },
-    { key: 'seniorExecutive', rank: 'Senior Executive', minBusiness: 10000,  minPackage: 100, reward: 200,  icon: '⭐', order: 2 },
-    { key: 'manager',         rank: 'Manager',          minBusiness: 25000,  minPackage: 150, reward: 500,  icon: '👔', order: 3 },
-    { key: 'seniorManager',   rank: 'Senior Manager',   minBusiness: 50000,  minPackage: 200, reward: 1000, icon: '🏆', order: 4 },
-    { key: 'diamond',         rank: 'Diamond',          minBusiness: 100000, minPackage: 250, reward: 2500, icon: '💎', order: 5 }
+    { key: 'executive',       rank: 'Executive',        minBusiness: 3000,   minPackage: 0, reward: 100,  icon: '📈', order: 1 },
+    { key: 'seniorExecutive', rank: 'Senior Executive', minBusiness: 10000,  minPackage: 0, reward: 200,  icon: '⭐', order: 2 },
+    { key: 'manager',         rank: 'Manager',          minBusiness: 25000,  minPackage: 0, reward: 500,  icon: '👔', order: 3 },
+    { key: 'seniorManager',   rank: 'Senior Manager',   minBusiness: 50000,  minPackage: 0, reward: 1000, icon: '🏆', order: 4 },
+    { key: 'diamond',         rank: 'Diamond',          minBusiness: 100000, minPackage: 0, reward: 2500, icon: '💎', order: 5 }
 ];
 
 // Package statuses that count as a real, verified purchase
@@ -63,6 +64,7 @@ export function rankStatus(level, teamBusiness, packageInvestment, completed) {
 
 export const STATE_LABELS = {
     achieved: 'Reward Credited',
+    held: 'On Hold',
     eligible: 'Eligible for Reward',
     package_pending: 'Package Requirement Pending',
     business_pending: 'Team Business Pending',
