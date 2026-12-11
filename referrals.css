@@ -34,9 +34,9 @@
 /* ====== LEVEL CARDS ====== */
 .lvl-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
 .lvl-card{padding:16px;border-radius:14px;background:var(--rnd-surface);border:1px solid var(--rnd-border);border-top:3px solid var(--c);min-width:0}
-.lvl-top{display:flex;justify-content:space-between;align-items:center;gap:6px}
+.lvl-top{display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
 .lvl-name{font-size:.82rem;color:var(--rnd-muted);font-weight:600}
-.lvl-rate{font-size:.72rem;font-weight:800;color:var(--c);padding:2px 8px;border-radius:99px;background:rgba(255,255,255,.05)}
+.lvl-rate{font-size:.72rem;font-weight:800;color:var(--c);padding:2px 8px;border-radius:99px;background:rgba(255,255,255,.05);white-space:nowrap}
 .lvl-earn{font:800 1.3rem var(--rnd-font-display);margin-top:8px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lvl-count{display:flex;align-items:center;gap:6px;font-size:.78rem;color:var(--rnd-dim);margin-top:2px}
 
