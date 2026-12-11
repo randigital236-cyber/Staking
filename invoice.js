@@ -1,6 +1,9 @@
 // ============================================================
-// INVOICE.JS — v3 (2026 redesign) — Package Statement & Invoices
+// INVOICE.JS — v4 (11 Dec 2026) — Package Statement & Invoices
 // ------------------------------------------------------------
+// v4: Fixed packages (6M / 12M Fixed) shown as "Fixed Wallet" — no daily
+//     release line, "Matures" date instead of a release timeline (no
+//     schedule shown). Brand domain → staking.rndrandigital.com.
 // v3 changes (vs old invoice.js):
 //   [COST]     Reads users/{uid}/packages + a few small fields only
 //              (old code downloaded the whole user node incl. all
@@ -129,6 +132,8 @@ function normalise(key, p, index, uid) {
         daysPassed, daysLeft, progress,
         planName: typeof p.planName === 'string' ? p.planName : 'Staking Package',
         dailyRelease: num(p.dailyRelease),
+        fixed: p.releaseType === 'fixed',
+        fixedWallet: p.releaseType === 'fixed' && p.releaseMode === 'admin',
         bonusPercent: num(p.bonusPercent),
         rate: num(p.rndPriceAtTime),
         txId: p.txId ? String(p.txId) : '',
@@ -166,7 +171,9 @@ function packageCard(p) {
         .map(([w, l]) => `<div class="pay-row"><span>${l}</span><b>${usd(p.paid[w])}</b></div>`).join('');
     const endLabel = p.st === 'active' ? 'End Date' : (p.st === 'completed' ? 'Completed' : 'End Date');
     const endVal = p.st === 'completed' ? fDate(p.completed) : fDate(p.end);
-    const timeline = p.st === 'active'
+    const timeline = p.fixed && p.st === 'active'
+        ? (p.daysLeft > 0 ? `Matures in ${p.daysLeft} day${p.daysLeft > 1 ? 's' : ''}` : 'Matured')
+        : p.st === 'active'
         ? (p.daysLeft === 0 ? 'Completing today' : `${p.daysLeft} day${p.daysLeft > 1 ? 's' : ''} remaining`)
         : (p.st === 'completed' ? 'All RND released' : s.label);
 
@@ -191,10 +198,10 @@ function packageCard(p) {
         <div class="inv-details">
             <div><span>Released</span><b class="c-gold">${rnd(p.releasedRND, 4)}</b></div>
             <div><span>Remaining</span><b class="c-purple">${rnd(p.remainingRND, 4)}</b></div>
-            <div><span>Daily Release</span><b class="c-green">${rnd(p.dailyRelease, 4)}</b></div>
+            ${p.fixed ? `<div><span>Release</span><b class="c-green">${p.fixedWallet ? 'Fixed Wallet' : 'On maturity day'}</b></div>` : `<div><span>Daily Release</span><b class="c-green">${rnd(p.dailyRelease, 4)}</b></div>`}
             <div><span>Bonus</span><b>${p.bonusPercent}%</b></div>
             <div><span>Start Date</span><b>${fDate(p.start)}</b></div>
-            <div><span>${endLabel}</span><b>${endVal}</b></div>
+            <div><span>${p.fixed && p.st === 'active' ? 'Maturity Date' : endLabel}</span><b>${endVal}</b></div>
             <div><span>Plan</span><b>${p.planDays || '—'} days</b></div>
             <div><span>RND Rate</span><b>${p.rate ? '$' + p.rate.toFixed(4) : '—'}</b></div>
         </div>
@@ -236,7 +243,7 @@ function render() {
     $('invoiceContent').innerHTML = `
     <section class="inv-statement card-glass" id="invStatement">
         <div class="inv-brand-row">
-            <div class="inv-brand"><span class="logo">R</span><div><b>RND Staking</b><small>staking.randigital.in</small></div></div>
+            <div class="inv-brand"><span class="logo">R</span><div><b>RND Staking</b><small>staking.rndrandigital.com</small></div></div>
             <div class="inv-doc"><b><span class="t-all">Package Statement</span><span class="t-one">Package Invoice</span></b><small>Generated ${esc(fDateTime(Date.now()))}</small></div>
         </div>
         <div class="inv-holder">
@@ -253,7 +260,7 @@ function render() {
             <div><span>Active / Completed</span><b>${t.active} / ${t.completed}</b></div>
             <div><span>Released %</span><b>${t.pct.toFixed(1)}%</b></div>
         </div>
-        <p class="inv-note">Totals include only active and completed packages. Each package releases a fixed amount of RND every day (total RND ÷ plan days), starting the day after purchase.</p>
+        <p class="inv-note">Totals include only active and completed packages. Daily plans release a fixed amount of RND every day (total RND ÷ plan days), starting the day after purchase. Fixed plans keep their RND in the Fixed Wallet.</p>
     </section>
 
     <div class="inv-toolbar no-print">
