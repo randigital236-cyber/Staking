@@ -18,7 +18,7 @@
 
   <!-- Shared app shell + page styles -->
   <link rel="stylesheet" href="dashboard.css?v=20261203">
-  <link rel="stylesheet" href="rank-reward.css?v=20261206">
+  <link rel="stylesheet" href="rank-reward.css?v=20261211">
 
   <script type="importmap">
   {
@@ -64,6 +64,7 @@
     <div class="nav-section">Network</div>
     <a href="referrals.html" class="nav-item"><i class="bi bi-people"></i><span>Referrals</span></a>
     <a href="rank-reward.html" class="nav-item active" aria-current="page"><i class="bi bi-trophy"></i><span>Rank Reward</span></a>
+    <a href="earning-overview.html" class="nav-item"><i class="bi bi-speedometer2"></i><span>Earning Overview</span></a>
     <a href="direct-offer.html" class="nav-item direct-offer-nav"><i class="bi bi-gift"></i><span>Direct Offer</span></a>
     <div class="nav-section">Account</div>
     <a href="profile.html" class="nav-item"><i class="bi bi-person"></i><span>Profile</span></a>
@@ -80,7 +81,7 @@
     <button class="sidebar-toggle" id="sidebarToggle" type="button" aria-label="Open menu" aria-controls="sidebarPanel" aria-expanded="false"><i class="bi bi-list"></i></button>
     <div class="topbar-title">
       <h1>Rank Reward</h1>
-      <span class="topbar-sub">Team Business + Package Investment = Reward</span>
+      <span class="topbar-sub">Reach the Team Business → get the Reward</span>
     </div>
     <div class="topbar-actions">
       <span class="live-indicator" id="liveIndicator"><span class="pulse"></span><span class="live-text">Live</span></span>
@@ -98,7 +99,7 @@
       <div id="rankSummary"></div>
 
       <section class="section">
-        <div class="section-head"><h2><i class="bi bi-trophy"></i>All Ranks</h2><span class="text-muted" style="font-size:.8rem">Both conditions must be completed</span></div>
+        <div class="section-head"><h2><i class="bi bi-trophy"></i>All Ranks</h2><span class="text-muted" style="font-size:.8rem">Only Team Business is needed</span></div>
         <div class="rk-grid" id="rankList"></div>
       </section>
 
@@ -112,9 +113,9 @@
         <div class="card-glass">
           <div class="section-head"><h2><i class="bi bi-info-circle"></i>How it works</h2></div>
           <ul class="rk-rules">
-            <li><i class="bi bi-check2-circle"></i><span><b>Team Business</b> is the total package business of your 5-level team.</span></li>
-            <li><i class="bi bi-check2-circle"></i><span><b>Package Investment</b> is the total of your own packages. Several packages are added together.</span></li>
-            <li><i class="bi bi-check2-circle"></i><span>When both conditions are complete, the reward is credited <b>once</b> to your Deposit Wallet automatically.</span></li>
+            <li><i class="bi bi-check2-circle"></i><span><b>Team Business</b> is the total package business of your referral team.</span></li>
+            <li><i class="bi bi-check2-circle"></i><span>When your Team Business reaches a rank, its reward is credited <b>once</b> to your Deposit Wallet automatically.</span></li>
+            <li><i class="bi bi-check2-circle"></i><span>If your <b>earning limit</b> is reached, the reward (or a part of it) is kept <b>On Hold</b> and paid automatically after you buy a new package.</span></li>
             <li><i class="bi bi-check2-circle"></i><span>Failed or refunded packages are not counted.</span></li>
             <li><i class="bi bi-check2-circle"></i><span>After <b>Diamond</b>, you join the <b>Diamond Royalty</b>: 5% of company business, shared equally among Diamonds who add at least 1 direct ID ($100+) that month. Credited automatically to your Deposit Wallet every month, lifetime.</span></li>
           </ul>
@@ -146,6 +147,6 @@
 <script>
   document.querySelectorAll('.js-year').forEach(function (el) { el.textContent = String(new Date().getFullYear()); });
 </script>
-<script type="module" src="rank-reward.js?v=20261209"></script>
+<script type="module" src="rank-reward.js?v=20261211"></script>
 </body>
 </html>
