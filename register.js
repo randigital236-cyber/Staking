@@ -1,6 +1,15 @@
 // ============================================================
-// RND STAKING - REGISTER.JS (v4, 2026 redesign)
+// RND STAKING - REGISTER.JS (v5, 11 Dec 2026)
 //
+// v5: Team levels follow the admin panel (Business Settings →
+//     Referral Commission Levels, settings/commission/levels).
+//     A new member is counted in his uplines' team up to that many
+//     levels (never less than the old 5, never more than 10).
+//     Admin sets 10 levels → the new member is counted on levels 1–10.
+//     Same checks as the server; a bad/missing setting → 5 levels.
+//     Nothing else changed (same fields, same counters, same rollback).
+//
+// v4 (2026 redesign):
 // What changed vs. v3:
 // - Firebase cost: referrer + upline lookups now read only small
 //   fields (referralCode / referredBy) instead of downloading each
@@ -36,7 +45,8 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
 
-const MAX_LEVELS = 5;
+const DEFAULT_LEVELS = 5;      // old fixed depth (kept as the minimum)
+const HARD_MAX_LEVELS = 10;    // admin panel allows up to 10 levels
 const REF_STORAGE_KEY = 'rnd_ref_code';
 const DASHBOARD_URL = 'dashboard.html';
 const BTN_IDLE_HTML = '<span class="btn-text">Create Account <i class="bi bi-arrow-right"></i></span>';
@@ -319,13 +329,32 @@ async function resolveUid(identifier) {
     return null;
 }
 
-// Builds the upline (max 5 levels) reading only referredBy of each member.
-async function buildUplineChain(firstUid, newUid) {
+// How many upline levels count this new member in their team:
+// the admin's commission levels (same checks as the server), min 5, max 10.
+async function readTeamDepth() {
+    try {
+        const raw = await readSmall('settings/commission/levels');
+        let arr = Array.isArray(raw) ? raw
+            : (raw && typeof raw === 'object') ? Object.keys(raw).sort((a, b) => a - b).map((k) => raw[k]) : null;
+        if (!arr || !arr.length || arr.length > HARD_MAX_LEVELS) return DEFAULT_LEVELS;
+        arr = arr.map(Number);
+        if (arr.some((v) => !Number.isFinite(v) || v < 0 || v > 50)) return DEFAULT_LEVELS;
+        const total = arr.reduce((a, v) => a + v, 0);
+        if (!(total > 0) || total > 60) return DEFAULT_LEVELS;
+        return Math.max(DEFAULT_LEVELS, Math.min(HARD_MAX_LEVELS, arr.length));
+    } catch (e) {
+        console.warn('Team levels setting not readable, using 5:', e);
+        return DEFAULT_LEVELS;
+    }
+}
+
+// Builds the upline (up to maxLevels) reading only referredBy of each member.
+async function buildUplineChain(firstUid, newUid, maxLevels = DEFAULT_LEVELS) {
     const chain = [firstUid];
     const visited = new Set([newUid, firstUid]);
     let currentUid = firstUid;
 
-    while (chain.length < MAX_LEVELS) {
+    while (chain.length < maxLevels) {
         const nextId = await readSmall(`users/${currentUid}/referredBy`);
         if (!nextId || typeof nextId !== 'string') break;
 
@@ -412,6 +441,7 @@ $('registerForm')?.addEventListener('submit', async (e) => {
         }
 
         // 2. Resolve referrer and upline (small reads only)
+        const teamDepth = await readTeamDepth();   // 5–10, from the admin panel
         const finalRefCode = typedRef || '';
         let chain = [];
         let referredByValue = '';
@@ -424,7 +454,7 @@ $('registerForm')?.addEventListener('submit', async (e) => {
             if (referrerUid === uid) {
                 throw appError('app/invalid-referral', 'You cannot refer yourself.');
             }
-            chain = await buildUplineChain(referrerUid, uid);
+            chain = await buildUplineChain(referrerUid, uid, teamDepth);
             // Same value as before: the referrer's referralCode, else the uid
             const refCode = await readSmall(`users/${referrerUid}/referralCode`);
             referredByValue = (typeof refCode === 'string' && refCode) ? refCode : referrerUid;
@@ -464,7 +494,7 @@ $('registerForm')?.addEventListener('submit', async (e) => {
             subscriptions: 0,
             totalReferrals: 0,
             downline: 0,
-            teamStructure: { level1: 0, level2: 0, level3: 0, level4: 0, level5: 0 },
+            teamStructure: Object.fromEntries(Array.from({ length: teamDepth }, (_, i) => [`level${i + 1}`, 0])),
             directReferrals: {},
             packages: {},
             transferHistory: []
