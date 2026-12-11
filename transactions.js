@@ -1,4 +1,15 @@
-// transactions.js - v3 (2026 redesign) - LOW FIREBASE BANDWIDTH
+// transactions.js - v4 (11 Dec 2026) - LOW FIREBASE BANDWIDTH
+//
+// v4: matches the server (Functions v3.3)
+//   - NEW type fixed_release: "Fixed Wallet → RND Wallet" (+RND), shown
+//     under the "Releases" filter and in the release total.
+//   - Fixed packages show "All RND → Fixed Wallet" (no daily release line).
+//   - Rank Reward: on-hold part, "released from hold" and Diamond Royalty
+//     shown clearly.
+//   - Referral Commission: package amount, level %, and the part not paid
+//     because of the earning limit (if any).
+//   - Withdrawal status "processing" → ⏳ Processing.
+//   - Footer domain → staking.rndrandigital.com. Nothing else changed.
 //
 // v3 (vs previous):
 //   - New design (same app shell as the dashboard).
@@ -222,7 +233,7 @@ function extractPackageName(description) {
 // 🔥 TYPE MAPS
 // ============================================================
 const NEGATIVE_TYPES = ['withdrawal', 'transfer_sent', 'admin_debit', 'package', 'direct_offer_withdrawal'];
-const POSITIVE_TYPES = ['deposit', 'transfer_received', 'referral_commission', 'daily_release', 'pending_release', 'admin_credit', 'bonus', 'package_completed', 'rank_reward', 'direct_offer_reward'];
+const POSITIVE_TYPES = ['fixed_release', 'deposit', 'transfer_received', 'referral_commission', 'daily_release', 'pending_release', 'admin_credit', 'bonus', 'package_completed', 'rank_reward', 'direct_offer_reward'];
 
 function getTypeIcon(type) {
     const map = {
@@ -234,6 +245,7 @@ function getTypeIcon(type) {
         referral_commission: 'bi-people',
         daily_release: 'bi-clock-history',
         pending_release: 'bi-clock-history',
+        fixed_release: 'bi-safe2',
         admin_credit: 'bi-plus-circle',
         admin_debit: 'bi-dash-circle',
         bonus: 'bi-gift',
@@ -256,6 +268,7 @@ function getTypeClass(type) {
         referral_commission: 'referral',
         daily_release: 'release',
         pending_release: 'release',
+        fixed_release: 'release',
         admin_credit: 'admin',
         admin_debit: 'admin',
         bonus: 'bonus',
@@ -278,6 +291,7 @@ function getTypeLabel(type) {
         referral_commission: 'Referral Commission',
         daily_release: 'Daily Release',
         pending_release: 'Pending Release',
+        fixed_release: 'Fixed Wallet Release',
         admin_credit: 'Admin Credit',
         admin_debit: 'Admin Debit',
         bonus: 'Bonus Credit',
@@ -305,7 +319,7 @@ function getAmountSign(type) {
 function getStatusClass(status) {
     if (!status) return 'approved';
     const s = String(status).toLowerCase();
-    if (s === 'pending') return 'pending';
+    if (s === 'pending' || s === 'processing') return 'pending';
     if (['approved', 'active', 'completed', 'success'].includes(s)) return 'approved';
     if (s === 'rejected' || s === 'failed') return 'rejected';
     return 'approved';
@@ -316,6 +330,7 @@ function getStatusLabel(status) {
     const s = String(status).toLowerCase();
     const map = {
         pending: '⏳ Pending',
+        processing: '⏳ Processing',
         approved: '✅ Approved',
         completed: '✅ Completed',
         active: '🟢 Active',
@@ -505,7 +520,7 @@ function computeSummary(list) {
         totalDeposits: sumBy((t) => t.type === 'deposit' && !['pending', 'rejected', 'failed'].includes(statusOf(t))),
         totalWithdrawals: sumBy((t) => t.type === 'withdrawal' && ['approved', 'completed', 'success'].includes(statusOf(t))),
         totalReferralIncome: sumBy((t) => t.type === 'referral_commission'),
-        totalRelease: sumBy((t) => t.type === 'daily_release' || t.type === 'pending_release'),
+        totalRelease: sumBy((t) => t.type === 'daily_release' || t.type === 'pending_release' || t.type === 'fixed_release'),
         totalBonus: sumBy((t) => t.type === 'bonus' || t.type === 'direct_offer_reward'),
         totalRank: sumBy((t) => t.type === 'rank_reward'),
         totalSwapUsdt: list.filter((t) => t.type === 'swap').reduce((s, t) => s + num(t.amountOut ?? t.amount), 0),
@@ -568,7 +583,7 @@ function renderSummary() {
         ${box('$' + s.totalDeposits.toFixed(2), 'Total deposits', 'var(--rnd-green)')}
         ${box(s.totalWithdrawals.toFixed(2), 'Withdrawn (approved)', 'var(--rnd-gold)')}
         ${box('$' + s.totalReferralIncome.toFixed(2), 'Referral income', 'var(--rnd-violet)')}
-        ${box(s.totalRelease.toFixed(2) + ' RND', 'Released (daily + pending)', 'var(--rnd-blue)')}
+        ${box(s.totalRelease.toFixed(2) + ' RND', 'Released (daily + pending + fixed)', 'var(--rnd-blue)')}
         ${box('$' + num(s.totalSwapUsdt).toFixed(2), 'Swapped to Swap Wallet', 'var(--rnd-cyan)')}
         ${box('$' + (num(s.totalRank) + num(s.totalBonus)).toFixed(2), 'Rank rewards + bonus', 'var(--rnd-pink)')}
         ${box(num(s.totalFees).toFixed(2), 'Withdrawal fees', 'var(--rnd-red)')}
@@ -588,7 +603,7 @@ function matchesFilter(t, filter) {
         case 'package': return t.type === 'package' || t.type === 'package_completed';
         case 'transfer': return t.type === 'transfer_sent' || t.type === 'transfer_received';
         case 'referral': return t.type === 'referral_commission';
-        case 'release': return t.type === 'daily_release' || t.type === 'pending_release';
+        case 'release': return t.type === 'daily_release' || t.type === 'pending_release' || t.type === 'fixed_release';
         case 'bonus': return t.type === 'bonus' || t.type === 'direct_offer_reward';
         case 'swap': return t.type === 'swap';
         case 'rank': return t.type === 'rank_reward';
@@ -675,6 +690,8 @@ function renderRow(t) {
                 ${esc(pkgName)}
                 ${hasNum(t.totalRND) && Number(t.totalRND) ? `| Total: ${Number(t.totalRND).toFixed(2)} RND` : ''}
                 ${hasNum(t.dailyRelease) && Number(t.dailyRelease) ? `| Daily: ${Number(t.dailyRelease).toFixed(4)} RND` : ''}
+                ${t.releaseType === 'fixed' && t.releaseMode === 'admin' ? '| All RND → Fixed Wallet' : ''}
+                ${hasNum(t.rndReceived) && !hasNum(t.totalRND) ? `| Total: ${Number(t.rndReceived).toFixed(2)} RND` : ''}
                 ${t.completedDate ? `| Completed: ${esc(formatDateShort(t.completedDate))}` : ''}
             </div>
             ${(hasNum(t.depositWalletPaid) || hasNum(t.swapWalletPaid) || hasNum(t.referralWalletPaid)) ? `
@@ -727,8 +744,10 @@ function renderRow(t) {
                 <i class="bi bi-people"></i>
                 Level ${level ? esc(level) + ' | ' : ''}
                 From: <span class="name">${esc(refName)}</span>
-                ${t.packageName ? `| Package: ${esc(t.packageName)}` : ''}
-            </div>`;
+                ${t.packageName ? `| Package: ${esc(t.packageName)}` : (num(t.packageAmount) > 0 ? `| Package: $${num(t.packageAmount).toFixed(2)}` : '')}
+                ${hasNum(t.percent) ? `| ${esc(String(t.percent))}%` : ''}
+            </div>
+            ${num(t.lapsedAmount) > 0 ? `<div class="fee-line warn">Full $${num(t.fullAmount).toFixed(2)} • <b>Lapsed $${num(t.lapsedAmount).toFixed(2)}</b> (earning limit reached)</div>` : ''}`;
         if (!description) description = `Level ${level || 1} referral commission`;
     }
     else if (t.type === 'swap') {
@@ -740,8 +759,16 @@ function renderRow(t) {
             ${hasNum(t.swapRate || t.liveRate) ? `<div class="sub-detail">Rate $${num(t.swapRate || t.liveRate).toFixed(4)} / RND${t.rateSource === 'fallback' ? ' (admin rate)' : ''}</div>` : ''}`;
         if (!description) description = 'RND swapped to USDT';
     }
+    else if (t.type === 'fixed_release') {
+        extraHtml = `<div class="swap-line"><span class="neg">Fixed Wallet</span><i class="bi bi-arrow-right"></i><span class="pos">RND Wallet</span><span class="to">${esc(packageName || 'Fixed package')}</span></div>`;
+        if (!description) description = 'Released from your Fixed Wallet';
+    }
     else if (t.type === 'rank_reward') {
-        extraHtml = `<div class="sub-detail"><i class="bi bi-trophy"></i> ${esc(t.rank || 'Rank')} • credited to Deposit Wallet</div>`;
+        const sub = t.subType === 'diamond_royalty' ? `Diamond Royalty${t.month ? ' • ' + esc(t.month) : ''}`
+            : t.subType === 'held_release' ? `${esc(t.rank || 'Rank')} • released from hold`
+            : `${esc(t.rank || 'Rank')}`;
+        extraHtml = `<div class="sub-detail"><i class="bi ${t.subType === 'diamond_royalty' ? 'bi-gem' : 'bi-trophy'}"></i> ${sub} • credited to Deposit Wallet</div>
+            ${num(t.heldAmount) > 0 ? `<div class="fee-line warn">Full reward $${num(t.fullAmount).toFixed(2)} • <b>On Hold $${num(t.heldAmount).toFixed(2)}</b> (earning limit) — paid after your next package</div>` : ''}`;
         if (!description) description = `${t.rank || 'Rank'} reward`;
     }
     else if (t.type === 'bonus') {
