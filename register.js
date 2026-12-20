@@ -1,5 +1,11 @@
 // ============================================================
-// RND STAKING - REGISTER.JS (v5, 11 Dec 2026)
+// RND STAKING - REGISTER.JS (v6, 20 Dec 2026)
+//
+// v6: after a successful registration a small line is written to
+//     adminFeed (uid, type 'register', time) so the admin panel
+//     shows the new member live. If that write fails, registration
+//     is NOT affected. Nothing else changed (team levels 5–10 from
+//     the admin panel stay exactly as in v5).
 //
 // v5: Team levels follow the admin panel (Business Settings →
 //     Referral Commission Levels, settings/commission/levels).
@@ -527,6 +533,8 @@ $('registerForm')?.addEventListener('submit', async (e) => {
 
         await update(ref(db), updates);
         console.log(`✅ Registered. Upline levels updated: ${chain.length}`);
+        // v6: tell the admin panel (live) — never blocks registration
+        try { await update(ref(db), { [`adminFeed/${Date.now()}_${uid.slice(0, 8)}`]: { uid, type: 'register', at: Date.now() } }); } catch (_) {}
 
         safeStorageRemove(REF_STORAGE_KEY);
         if (registerBtn) registerBtn.innerHTML = BTN_DONE_HTML;
