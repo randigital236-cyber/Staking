@@ -9,7 +9,7 @@
 //     (old 5-level data never disappears).
 //   - Reads level6–10Earnings too (tiny fields). Same lazy loading:
 //     a deeper level is only read when its tab is opened.
-//   - Bad or missing setting → 8/4/2/1/1 (same as the server).
+//   - Bad or missing setting → 8/4/2/1/1/1/1/1/0.5/0.5 (same as the server v3.9).
 //   - Referral link domain → staking.rndrandigital.com.
 // ============================================================
 // v8 (8 Dec 2026):
@@ -82,7 +82,7 @@ const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 const FETCH_CONCURRENCY = 8;     // parallel queries for deeper levels
 const MASK_DOWNLINE_EMAIL = true; // Level 2-5 ki email partially hidden (privacy)
 const ALL_LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];   // most the admin panel allows
-const DEFAULT_PCT = [8, 4, 2, 1, 1];
+const DEFAULT_PCT = [8, 4, 2, 1, 1, 1, 1, 1, 0.5, 0.5];   // v9.1 (22 Dec 2026): 10 levels, same as server v3.9
 let commissionPct = DEFAULT_PCT.slice();               // % per level (admin panel)
 let commissionLoaded = false;
 let RATES = {};                                        // level → fraction (for the estimate)
