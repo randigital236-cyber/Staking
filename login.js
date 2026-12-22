@@ -270,6 +270,8 @@ if (loginForm) {
     setLoginBusy('busy');
 
     try {
+      // v-PIN: every e-mail/password login must enter the Security PIN on the dashboard
+      try { localStorage.setItem('rnd_pin_need', '1'); } catch (_) { /* ignore */ }
       await signInWithEmailAndPassword(auth, email, pass);
       // Success: onAuthStateChanged checks the account and redirects.
       // Keep the button disabled - no "finally" re-enable here.
