@@ -99,7 +99,7 @@
 
     <section class="section tf-layout">
       <div class="card-glass">
-        <div class="section-head"><h2><i class="bi bi-send"></i>Send Money</h2><span class="secure-pill"><i class="bi bi-shield-lock"></i>Password protected</span></div>
+        <div class="section-head"><h2><i class="bi bi-send"></i>Send Money</h2><span class="secure-pill"><i class="bi bi-shield-lock"></i>PIN protected</span></div>
         <form id="transferForm" autocomplete="off" novalidate>
           <label class="form-label" for="recipientInput">Recipient User ID <span class="required">*</span></label>
           <div class="input-ico"><i class="bi bi-person"></i>
@@ -141,7 +141,7 @@
           <ul>
             <li><i class="bi bi-check2-circle"></i>Transfers are instant and cannot be reversed. Check the User ID carefully.</li>
             <li><i class="bi bi-check2-circle"></i>Your balance and the recipient's balance change together in one step.</li>
-            <li><i class="bi bi-check2-circle"></i>5 wrong passwords lock transfers for 10 minutes.</li>
+            <li><i class="bi bi-check2-circle"></i>Every transfer needs your 8-digit Security PIN. 5 wrong PINs lock it for 30 minutes.</li>
           </ul>
         </div>
       </div>
@@ -183,10 +183,10 @@
   <div class="tf-modal-box">
     <div class="tf-modal-head"><h3 id="verifyTitle"><i class="bi bi-send-check"></i> Confirm Transfer</h3><button type="button" class="tf-x" data-close-modal="verifyModal" aria-label="Close"><i class="bi bi-x-lg"></i></button></div>
     <div class="verify-details" id="verifyDetails"></div>
-    <label class="form-label" for="verifyPassword" style="margin-top:14px">Transfer Password</label>
-    <div class="pwd-wrap"><input type="password" id="verifyPassword" class="form-control-custom" autocomplete="current-password" placeholder="Enter your transfer password"><button type="button" class="password-eye" onclick="togglePassword('verifyPassword', this)" aria-label="Show password"><i class="bi bi-eye"></i></button></div>
+    <label class="form-label" for="verifyPassword" style="margin-top:14px">Security PIN (8 digits)</label>
+    <div class="pwd-wrap"><input type="password" id="verifyPassword" class="form-control-custom" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" placeholder="Enter your 8-digit PIN" oninput="this.value=this.value.replace(/\D/g,'').slice(0,8)" style="letter-spacing:4px"><button type="button" class="password-eye" onclick="togglePassword('verifyPassword', this)" aria-label="Show password"><i class="bi bi-eye"></i></button></div>
     <div class="modal-error" id="verifyError" role="alert"></div>
-    <div class="text-right"><button type="button" class="link-btn" id="forgotPasswordBtn"><i class="bi bi-question-circle"></i> Forgot password?</button></div>
+    <div class="text-right"><button type="button" class="link-btn" id="forgotPasswordBtn"><i class="bi bi-question-circle"></i> Forgot PIN?</button></div>
     <div class="tf-actions"><button type="button" class="btn-outline-custom" id="verifyCancelBtn">Cancel</button><button type="button" class="btn-primary-custom" id="verifyBtn"><i class="bi bi-shield-check me-2"></i>Verify &amp; Send</button></div>
   </div>
 </div>
@@ -214,6 +214,6 @@
 <script>
   document.querySelectorAll('.js-year').forEach(function (el) { el.textContent = String(new Date().getFullYear()); });
 </script>
-<script type="module" src="transfer.js?v=20261209"></script>
+<script type="module" src="transfer.js?v=20261222"></script>
 </body>
 </html>
