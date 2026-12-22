@@ -1,4 +1,9 @@
 // ============================================================
+// TRANSFER.JS — v12 (22 Dec 2026): 8-digit Security PIN
+//   The old transfer password is replaced by the Security PIN
+//   (security-pin.js). The SERVER checks it (5 wrong → 30 min lock).
+//   Forgot PIN = secure e-mail link. Money engine unchanged.
+// ============================================================
 // TRANSFER.JS — v11 (Cloud Functions)
 // v11 (8 Dec 2026): the transfer is done by the SERVER (Cloud Function
 //        transferFunds): transfer password check (5 wrong → 10 min lock),
@@ -55,6 +60,7 @@ import {
     limitToLast
 } from "firebase/database";
 import { getFunctions, httpsCallable } from "firebase/functions";
+import { createPinKit } from "./security-pin.js?v=20261222";
 
 const firebaseConfig = {
     apiKey: "AIzaSyAz-TLmOhiy-_vHHmIjW8gyIOqTR_PT9o0",
@@ -71,6 +77,7 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
 const fns = getFunctions(app, 'asia-southeast1');
+const pinKit = createPinKit({ auth, db, fns, toast: (m, t) => showToast(m, t) });
 
 // ============================================================
 // Config
@@ -795,13 +802,13 @@ function openPasswordVerify(details) {
 }
 
 async function handlePasswordVerify() {
-    const password = document.getElementById('verifyPassword').value;
+    const password = String(document.getElementById('verifyPassword').value || '').trim();
     const errorEl = document.getElementById('verifyError');
     const btn = document.getElementById('verifyBtn');
     errorEl.classList.remove('show');
 
-    if (!password) {
-        errorEl.textContent = 'Password डालें';
+    if (!/^\d{8}$/.test(password)) {
+        errorEl.textContent = 'अपना 8 अंकों का Security PIN डालें';
         errorEl.classList.add('show');
         return;
     }
@@ -839,7 +846,7 @@ async function handlePasswordVerify() {
             recipientUid: details.recipient.uid,
             walletType: details.walletType,
             amount: details.amount,
-            password,
+            txPin: password,
             requestId: details.requestId
         })).data || {};
     } catch (err) {
@@ -854,8 +861,8 @@ async function handlePasswordVerify() {
     }
 
     if (!r.ok) {
-        if (r.noPassword) { closeModal('verifyModal'); resetButton(); openPasswordSetup(); return; }
-        if (/password|attempts|minute/i.test(r.error || '')) { keepOpen('❌ ' + r.error); document.getElementById('verifyPassword')?.select(); return; }
+        if (r.noPin || r.noPassword) { closeModal('verifyModal'); resetButton(); pinKit.resetCache(); pinKit.ensureSetup({ mandatory: false, reason: 'Transfers need your Security PIN.' }); return; }
+        if (r.wrongPin || r.pinLocked || r.needPin || /password|attempts|minute|PIN/i.test(r.error || '')) { keepOpen('❌ ' + r.error); document.getElementById('verifyPassword')?.select(); return; }
         closeModal('verifyModal');
         showToast('❌ ' + (r.error || 'Transfer failed. कुछ नहीं कटा।'), 'error');
         resetButton();
@@ -1078,7 +1085,7 @@ async function handleTransferSubmit(e) {
             walletLabel: getWalletLabel(walletType)
         };
 
-        const hasPwd = await hasTransferPassword(user.uid);
+        const hasPwd = await pinKit.hasPin(true);   // v12: Security PIN
 
         if (btn) {
             btn.disabled = false;
@@ -1087,7 +1094,7 @@ async function handleTransferSubmit(e) {
         transferLock = false;
 
         if (!hasPwd) {
-            openPasswordSetup();
+            pinKit.ensureSetup({ mandatory: false, reason: 'Transfers need your Security PIN.' });
             return;
         }
         openPasswordVerify(details);
@@ -1261,9 +1268,11 @@ onAuthStateChanged(auth, async (user) => {
     });
 
     document.getElementById('forgotPasswordBtn')?.addEventListener('click', () => {
+        // v12: Forgot PIN → secure e-mail link (server)
         closeModal('verifyModal');
-        openModal('forgotModal');
-        setTimeout(() => document.getElementById('forgotAccountPassword')?.focus(), 200);
+        pendingTransfer = null;
+        resetButton();
+        pinKit.openForgot();
     });
     document.getElementById('forgotVerifyBtn')?.addEventListener('click', handleForgotVerify);
     document.getElementById('forgotAccountPassword')?.addEventListener('keydown', (e) => {
