@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="description" content="Set a new Security PIN for your RND Staking account.">
+  <meta name="robots" content="noindex, follow">
+  <meta name="theme-color" content="#060a14">
+  <title>Reset Security PIN - RND Staking</title>
+
+  <!-- Favicon (same as index.html) -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2322c55e'/%3E%3Cpath d='M22 46V18h12c6 0 10 3.6 10 9 0 4-2.2 6.8-5.8 8L45 46h-7.4l-5.6-10H29v10zm7-16h4.6c2.4 0 3.9-1.2 3.9-3.2s-1.5-3.2-3.9-3.2H29z' fill='%23061a10'/%3E%3C/svg%3E">
+
+  <!-- Preconnect for performance -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+
+  <!-- Fonts & Icons -->
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+
+  <!-- Styles (version tag forces browsers to load the new file, not an old cached copy) -->
+  <link rel="stylesheet" href="login.css?v=20261203">
+
+  <!-- Firebase import map (must be before module script) -->
+  <script type="importmap">
+  {
+    "imports": {
+      "firebase/app": "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js",
+      "firebase/auth": "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js",
+      "firebase/database": "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js",
+      "firebase/functions": "https://www.gstatic.com/firebasejs/10.7.1/firebase-functions.js"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
+  <div class="auth-shell">
+    <aside class="auth-aside" aria-hidden="true">
+      <a class="brand" href="index.html" tabindex="-1"><span class="brand-mark">R</span><span>RND Staking</span></a>
+      <div class="aside-copy">
+        <h2>Reset your <span>Security PIN</span></h2>
+        <p>Your 8-digit Security PIN protects every Withdraw and Transfer.</p>
+        <ul class="aside-list">
+          <li><i class="bi bi-envelope-check"></i>This secure link came to your registered e-mail</li>
+          <li><i class="bi bi-clock-history"></i>It works once and only for 30 minutes</li>
+          <li><i class="bi bi-shield-lock"></i>Your old PIN stops working as soon as the new one is saved</li>
+        </ul>
+      </div>
+      <div class="aside-foot">&copy; <span class="js-year">2026</span> Ran Digital (RND) • staking.rndrandigital.com</div>
+    </aside>
+
+    <main class="auth-main">
+      <div class="auth-card">
+        <a class="brand mobile-brand" href="index.html"><span class="brand-mark" aria-hidden="true">R</span><span>RND Staking</span></a>
+
+        <h1><i class="bi bi-shield-lock" style="color:#22c55e"></i> Reset Security PIN</h1>
+        <p class="sub" id="prSub">Checking your secure link…</p>
+
+        <!-- Step 1: log in (only if not logged in on this device) -->
+        <form id="prLogin" novalidate style="display:none">
+          <div class="form-group">
+            <label class="form-label" for="prEmail">Email Address</label>
+            <div class="input-wrapper"><i class="bi bi-envelope input-icon" aria-hidden="true"></i>
+              <input type="email" id="prEmail" class="form-control-custom" placeholder="you@example.com" autocomplete="email" inputmode="email" autocapitalize="off" spellcheck="false"></div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="prPassword">Login Password</label>
+            <div class="input-wrapper"><i class="bi bi-lock input-icon" aria-hidden="true"></i>
+              <input type="password" id="prPassword" class="form-control-custom" placeholder="••••••••" autocomplete="current-password"></div>
+          </div>
+          <button type="submit" class="btn-primary-custom" id="prLoginBtn"><span class="btn-text">Sign In &amp; Continue <i class="bi bi-arrow-right"></i></span></button>
+        </form>
+
+        <!-- Step 2: new PIN -->
+        <form id="prPin" novalidate style="display:none">
+          <div class="form-group">
+            <label class="form-label" for="prPin1">New Security PIN (8 digits)</label>
+            <div class="input-wrapper"><i class="bi bi-shield-lock input-icon" aria-hidden="true"></i>
+              <input type="password" id="prPin1" class="form-control-custom" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" placeholder="••••••••" style="letter-spacing:4px"></div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="prPin2">Re-confirm New PIN</label>
+            <div class="input-wrapper"><i class="bi bi-shield-check input-icon" aria-hidden="true"></i>
+              <input type="password" id="prPin2" class="form-control-custom" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" placeholder="••••••••" style="letter-spacing:4px"></div>
+          </div>
+          <p class="sub" style="font-size:.82rem;margin-top:-4px">Avoid easy PINs like 12345678 or 11111111. Never share your PIN — Ran Digital never asks for it.</p>
+          <button type="submit" class="btn-primary-custom" id="prSaveBtn"><span class="btn-text">Save New PIN <i class="bi bi-check-circle"></i></span></button>
+        </form>
+
+        <div id="prMsg" role="alert" style="display:none;margin-top:14px;padding:12px 14px;border-radius:12px;font-size:.9rem;line-height:1.5"></div>
+
+        <p class="footer-text" style="margin-top:18px"><a href="dashboard.html" class="text-link">Go to Dashboard</a> &nbsp;•&nbsp; <a href="support.html" class="text-link">Support</a></p>
+      </div>
+    </main>
+  </div>
+  <script>document.querySelectorAll('.js-year').forEach(function (el) { el.textContent = String(new Date().getFullYear()); });</script>
+  <script type="module" src="pin-reset.js?v=20261222"></script>
+</body>
+</html>
