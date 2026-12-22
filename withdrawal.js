@@ -1,6 +1,12 @@
 // ============================================================
-// 🔥 WITHDRAWAL PAGE LOGIC - RND STAKING (v11 - Cloud Functions + Auto Pay)
+// 🔥 WITHDRAWAL PAGE LOGIC - RND STAKING (v12 - Security PIN)
 // ============================================================
+// v12 (22 Dec 2026):
+//   [SECURITY] The old withdrawal password is replaced by the 8-digit
+//            Security PIN (security-pin.js). The SERVER checks the PIN
+//            (5 wrong → 30 min lock). Forgot PIN = secure e-mail link.
+//            Changing the saved address also needs the PIN (server check).
+//            Everything else (fees, limits, Auto Pay, records) unchanged.
 // v11 (8 Dec 2026):
 //   [SERVER] The withdrawal is done by the Cloud Function withdrawRequest:
 //            balance check, withdrawal password check (5 wrong → 10 min
@@ -58,6 +64,7 @@ import {
     query, orderByKey, limitToLast, onValue
 } from "firebase/database";
 import { getFunctions, httpsCallable } from "firebase/functions";
+import { createPinKit } from "./security-pin.js?v=20261222";
 
 // ============================================================
 // 🔥 FIREBASE CONFIG
@@ -77,6 +84,8 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
 const fns = getFunctions(app, 'asia-southeast1');
+// v11: 8-digit Security PIN (server-checked) replaces the withdrawal password
+let pinKit = null;
 const BSCSCAN_TX = 'https://bscscan.com/tx/';
 const FRESH_LOGIN_MS = 13 * 60 * 1000;   // server allows 15 min — ask a little earlier
 
@@ -735,7 +744,7 @@ async function loginIsFresh() {
 
 function shortHash(h) { return h ? String(h).slice(0, 10) + '…' + String(h).slice(-6) : ''; }
 
-async function runWithdrawal(user, { walletType, amount, address, cfg, saveAddr, password }) {
+async function runWithdrawal(user, { walletType, amount, address, cfg, saveAddr, pin }) {
     const uid = user.uid;
     const key = `${walletType}|${amount}|${address}`;
     if (!currentAttempt || currentAttempt.key !== key) currentAttempt = { key, requestId: generateRequestId() };
@@ -745,7 +754,7 @@ async function runWithdrawal(user, { walletType, amount, address, cfg, saveAddr,
     let r;
     try {
         r = (await httpsCallable(fns, 'withdrawRequest', { timeout: 130000 })({
-            walletType, amount: roundTo8(amount), address, password, requestId,
+            walletType, amount: roundTo8(amount), address, txPin: pin, requestId,
             saveAddress: !!(addressChangeMode || saveAddr)
         })).data || {};
     } catch (err) {
@@ -764,9 +773,10 @@ async function runWithdrawal(user, { walletType, amount, address, cfg, saveAddr,
 
     if (!r.ok) {
         if (r.needReauth) return { retry: true, needReauth: true, error: 'For your security, please also enter your account (login) password.' };
-        if (r.noPassword) return { retry: true, noPassword: true, error: 'No withdrawal password set yet. Please set one now.' };
+        if (r.noPin) return { noPin: true };
+        if (r.wrongPin || r.pinLocked || r.needPin) return { retry: true, error: r.error };
         if (r.closed) { showToast('🔒 ' + (r.error || 'This withdrawal is closed right now.'), 'error', 8000); return { done: true }; }
-        if (/password|attempts/i.test(r.error || '')) return { retry: true, error: r.error };
+        if (/password|attempts|PIN/i.test(r.error || '')) return { retry: true, error: r.error };
         showToast('❌ ' + (r.error || 'Withdrawal could not be processed. Nothing was deducted.'), 'error', 7000);
         return { done: true };
     }
@@ -883,7 +893,7 @@ function renderWithdrawalUI() {
 
       <section class="section wd-layout">
         <div class="card-glass">
-          <div class="section-head"><h2><i class="bi bi-arrow-up-circle"></i>Request Withdrawal</h2><span class="secure-pill"><i class="bi bi-shield-check"></i>Password protected</span></div>
+          <div class="section-head"><h2><i class="bi bi-arrow-up-circle"></i>Request Withdrawal</h2><span class="secure-pill"><i class="bi bi-shield-check"></i>PIN protected</span></div>
 
           <label class="form-label">1. Withdraw from</label>
           <div class="wd-options" role="radiogroup" aria-label="Select wallet">
@@ -1443,25 +1453,9 @@ function initializeWithdrawalAddressUI() {
     addressInputBox.style.display = 'none';
 
     document.getElementById('changeAddressBtn')?.addEventListener('click', async () => {
-        let settings;
-        try {
-            settings = await getWithdrawalSettings(uid);
-        } catch (e) {
-            showToast('❌ Network issue. Please try again.', 'error');
-            return;
-        }
-        const hasPassword = !!(settings.passwordHash && String(settings.passwordHash).trim());
-
-        if (!hasPassword) {
-            showToast('Please set a withdrawal password first.', 'warning');
-            openWithdrawPasswordModal(uid, { mode: 'set' });
-            return;
-        }
-
-        openWithdrawPasswordModal(uid, {
-            mode: 'verify',
-            onSuccess: () => { showChangeAddressUI(savedAddress); }
-        });
+        // v11: the server checks the 8-digit Security PIN first
+        const ok = await pinKit.checkPin({ title: 'Change Saved Address', summaryHtml: 'Enter your Security PIN to change your saved withdrawal address.' });
+        if (ok) showChangeAddressUI(savedAddress);
     });
 }
 
@@ -1657,23 +1651,26 @@ function attachWithdrawHandler(user) {
             return;
         }
 
-        const hasPassword = !!(settings.passwordHash && String(settings.passwordHash).trim());
-        const needAccount = hasPassword && !(await loginIsFresh());
-
-        openWithdrawPasswordModal(user.uid, {
-            mode: hasPassword ? 'verify' : 'set',
+        // v11: 8-digit Security PIN (checked by the server). The account password
+        // is asked too when the login is older than ~13 minutes (server rule).
+        void settings;
+        const needAccount = !(await loginIsFresh());
+        pinKit.askPin({
+            title: 'Confirm Withdrawal',
+            summaryHtml: pendingSummaryHtml,
             needAccount,
+            button: '<i class="bi bi-shield-check"></i> Confirm Withdrawal',
             onCancel: () => { releaseSubmit(); },
-            onSuccess: async (password) => {
+            onSubmit: async (pin) => {
                 try {
-                    return await runWithdrawal(user, { walletType, amount, address, cfg, saveAddr, password });
+                    return await runWithdrawal(user, { walletType, amount, address, cfg, saveAddr, pin });
                 } catch (err) {
                     console.error('Withdrawal error:', err);
                     showToast('⚠️ Unexpected error. If your balance changed, DO NOT submit again — refresh the page to check.', 'warning', 9000);
                     return { done: true };
                 }
             }
-        });
+        }).then((r) => { if (r === 'done') releaseSubmit(); });
     });
 }
 
@@ -1759,6 +1756,7 @@ onAuthStateChanged(auth, async (user) => {
             return;
         }
 
+        if (!pinKit) pinKit = createPinKit({ auth, db, fns, toast: showToast });
         state.user = user;
         state.userData = userData;
         state.withdrawals = withdrawals;
