@@ -1,4 +1,10 @@
 // ============================================================
+// v7 (22 Dec 2026): NEW PACKAGE RULES (needs Functions v3.9)
+// - 6 Months Plan: minimum $10, maximum $50, only ONCE per member.
+//   After a member has taken it, the 6 Months card is hidden for him.
+// - 12 Months and 18 Months: minimum $10, any amount above (no maximum).
+// - Bonus % and Fixed plans unchanged. The server checks the same rules.
+// ============================================================
 // RND STAKING - BUY PACKAGE (v3, 2026 redesign)
 // ============================================================
 // PAYMENT OPTIONS (owner's rules):
@@ -95,13 +101,32 @@ const fns = getFunctions(app, 'asia-southeast1');
 // PLANS (unchanged)
 // ============================================================
 const PLANS = [
-    { id: '6months',  name: '6 Months Plan',  days: 180, bonus: 25,  minAmount: 10,  css: 'p6' },
-    { id: '12months', name: '12 Months Plan', days: 365, bonus: 60,  minAmount: 100, css: 'p12' },
-    { id: '18months', name: '18 Months Plan', days: 540, bonus: 100, minAmount: 200, css: 'p18' },
+    { id: '6months',  name: '6 Months Plan',  days: 180, bonus: 25,  minAmount: 10, maxAmount: 50, oncePerUser: true, css: 'p6' },
+    { id: '12months', name: '12 Months Plan', days: 365, bonus: 60,  minAmount: 10, css: 'p12' },
+    { id: '18months', name: '18 Months Plan', days: 540, bonus: 100, minAmount: 10, css: 'p18' },
     // FIXED (v6): all RND → Fixed Wallet, released by the company after maturity
     { id: 'fixed6',   name: '6 Months Fixed',  days: 180, bonus: 40,  minAmount: 10,  css: 'pfx',   fixed: true },
     { id: 'fixed12',  name: '12 Months Fixed', days: 365, bonus: 100, minAmount: 10,  css: 'pfx12', fixed: true, isNew: true }
 ];
+
+// v7: has the member already taken this plan? (same check as the server;
+// refunded / cancelled packages don't count; old records without planId
+// are matched by name or days + bonus)
+function isPlanPkg(p, plan) {
+    if (!p || typeof p !== 'object') return false;
+    if (p.planId) return p.planId === plan.id;
+    if (p.releaseType === 'fixed') return false;
+    const nm = String(p.planName || p.plan || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    if (nm) return nm === plan.name.toLowerCase() || nm === plan.id;
+    return Number(p.planDays) === plan.days && Number(p.bonusPercent) === plan.bonus;
+}
+const takenOnce = new Set();   // set when the server says "already taken"
+function planTaken(plan) {
+    if (!plan || !plan.oncePerUser) return false;
+    if (takenOnce.has(plan.id)) return true;
+    return Object.values(packages || {}).some((p) => isPlanPkg(p, plan) && !/refund|cancel|reject|failed/i.test(String((p && p.status) || '')));
+}
+const visiblePlans = (fixed) => PLANS.filter((p) => !!p.fixed === fixed && !planTaken(p));
 
 // ============================================================
 // PAYMENT METHODS
@@ -356,6 +381,8 @@ function validate() {
     if (Math.abs(round2(amount) - amount) > 1e-9) { res.errors.push('Maximum 2 decimals allowed.'); return res; }
     res.amount = round2(amount);
     if (res.amount < selectedPlan.minAmount) res.errors.push(`Minimum for ${selectedPlan.name} is $${selectedPlan.minAmount}.`);
+    if (selectedPlan.maxAmount && res.amount > selectedPlan.maxAmount) res.errors.push(`Maximum for ${selectedPlan.name} is $${selectedPlan.maxAmount}.`);
+    if (planTaken(selectedPlan)) res.errors.push(`You have already taken the ${selectedPlan.name}. It can be taken only once.`);
     if (!(rndPrice > 0)) res.errors.push('RND rate is not available. Please refresh.');
 
     res.pay = splitPayment(res.amount, selectedMethod);
@@ -405,6 +432,7 @@ function updateSummary() {
     if (amountErr) {
         let msg = '';
         if (selectedPlan && isFinite(amount) && amount > 0 && round2(amount) < selectedPlan.minAmount) msg = `Minimum for ${selectedPlan.name} is $${selectedPlan.minAmount}.`;
+        else if (selectedPlan && selectedPlan.maxAmount && isFinite(amount) && round2(amount) > selectedPlan.maxAmount) msg = `Maximum for ${selectedPlan.name} is $${selectedPlan.maxAmount}.`;
         amountErr.textContent = msg;
         amountErr.classList.toggle('show', !!msg);
     }
@@ -523,7 +551,7 @@ function planCardHtml(plan) {
                 <span class="pc-check"><i class="bi bi-check-lg"></i></span>
                 <span class="pc-name">${escapeHtml(plan.name)}</span>
                 <span class="pc-bonus">${plan.bonus}%<small>bonus</small></span>
-                <span class="pc-min">Minimum <b>$${plan.minAmount}</b> • ${plan.days} days</span>
+                <span class="pc-min">${plan.maxAmount ? `<b>$${plan.minAmount} – $${plan.maxAmount}</b> • one time only` : `Minimum <b>$${plan.minAmount}</b> • no maximum`} • ${plan.days} days</span>
                 ${plan.isNew ? '<span class="pc-new">NEW</span>' : ''}
                 <ul>
                   <li><i class="bi bi-check-circle-fill"></i>${plan.bonus}% bonus RND</li>
@@ -551,11 +579,11 @@ function renderPage() {
         <div class="section-head"><h2><i class="bi bi-layers"></i>1. Choose a plan</h2><span class="text-muted" style="font-size:.82rem">1 RND = $${num(rndPrice).toFixed(4)}</span></div>
         <div class="plan-group-title"><i class="bi bi-calendar2-check"></i>Daily release plans</div>
         <div class="plan-grid daily">
-          ${PLANS.filter((p) => !p.fixed).map(planCardHtml).join('')}
+          ${visiblePlans(false).map(planCardHtml).join('')}
         </div>
         <div class="plan-group-title fixed"><i class="bi bi-safe"></i>Fixed plans <small>• all RND goes to your Fixed Wallet</small></div>
         <div class="plan-grid fixed">
-          ${PLANS.filter((p) => p.fixed).map(planCardHtml).join('')}
+          ${visiblePlans(true).map(planCardHtml).join('')}
         </div>
       </section>
 
@@ -607,7 +635,7 @@ function renderPage() {
 
 function selectPlan(planId) {
     const plan = PLANS.find((p) => p.id === planId);
-    if (!plan) return;
+    if (!plan || planTaken(plan)) return;
     selectedPlan = plan;
     attempt = null;
     document.querySelectorAll('.plan-card').forEach((c) => {
@@ -619,11 +647,12 @@ function selectPlan(planId) {
     if (input) {
         input.disabled = false;
         input.min = String(plan.minAmount);
-        if (!input.value || num(input.value) < plan.minAmount) input.value = String(plan.minAmount);
+        if (plan.maxAmount) input.max = String(plan.maxAmount); else input.removeAttribute('max');
+        if (!input.value || num(input.value) < plan.minAmount || (plan.maxAmount && num(input.value) > plan.maxAmount)) input.value = String(plan.minAmount);
     }
     const qa = $('quickAmounts');
     if (qa) {
-        const amounts = plan.fixed ? [10, 100, 500, 1000] : [plan.minAmount, plan.minAmount * 2, plan.minAmount * 5, plan.minAmount * 10];
+        const amounts = plan.maxAmount ? [10, 20, 30, plan.maxAmount] : (plan.fixed ? [10, 100, 500, 1000] : [10, 50, 100, 500]);
         qa.innerHTML = amounts.map((a) => `<button type="button" data-amt="${a}">$${a}</button>`).join('');
         qa.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
             input.value = b.dataset.amt;
@@ -695,6 +724,11 @@ async function confirmPurchase() {
 
         if (!res.success) {
             showToast(res.error, 'error');
+            // v7: server says this plan was already taken → hide it now
+            if (/only once/i.test(res.error || '') && selectedPlan && selectedPlan.oncePerUser) {
+                takenOnce.add(selectedPlan.id);
+                closeConfirm(); selectedPlan = null; attempt = null; renderPage(); return;
+            }
             if (/Duplicate|banned/.test(res.error)) attempt = null;
             return;
         }
@@ -710,6 +744,8 @@ async function confirmPurchase() {
         renderHistory();
         renderWallets();
         if ($('payAmount')) $('payAmount').value = String(selectedPlan.minAmount);
+        // v7: one-time plan just bought → hide its card
+        if (selectedPlan.oncePerUser) { selectedPlan = null; renderPage(); }
     } catch (err) {
         console.error('Purchase error:', err);
         const msg = String(err && err.message || '');
