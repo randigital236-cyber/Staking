@@ -1,5 +1,9 @@
 // ============================================================
-// RND STAKING - REGISTER.JS (v6, 20 Dec 2026)
+// RND STAKING - REGISTER.JS (v6.1, 22 Dec 2026)
+//
+// v6.1: if the admin's level setting is missing or bad, the new member is
+//       counted on 10 levels (same default as the server v3.9:
+//       8/4/2/1/1/1/1/1/0.5/0.5). With a valid admin setting nothing changed.
 //
 // v6: after a successful registration a small line is written to
 //     adminFeed (uid, type 'register', time) so the admin panel
@@ -53,6 +57,7 @@ const db = getDatabase(app);
 
 const DEFAULT_LEVELS = 5;      // old fixed depth (kept as the minimum)
 const HARD_MAX_LEVELS = 10;    // admin panel allows up to 10 levels
+const FALLBACK_LEVELS = 10;    // v6.1: no / bad admin setting → 10 levels (server default)
 const REF_STORAGE_KEY = 'rnd_ref_code';
 const DASHBOARD_URL = 'dashboard.html';
 const BTN_IDLE_HTML = '<span class="btn-text">Create Account <i class="bi bi-arrow-right"></i></span>';
@@ -342,15 +347,15 @@ async function readTeamDepth() {
         const raw = await readSmall('settings/commission/levels');
         let arr = Array.isArray(raw) ? raw
             : (raw && typeof raw === 'object') ? Object.keys(raw).sort((a, b) => a - b).map((k) => raw[k]) : null;
-        if (!arr || !arr.length || arr.length > HARD_MAX_LEVELS) return DEFAULT_LEVELS;
+        if (!arr || !arr.length || arr.length > HARD_MAX_LEVELS) return FALLBACK_LEVELS;
         arr = arr.map(Number);
-        if (arr.some((v) => !Number.isFinite(v) || v < 0 || v > 50)) return DEFAULT_LEVELS;
+        if (arr.some((v) => !Number.isFinite(v) || v < 0 || v > 50)) return FALLBACK_LEVELS;
         const total = arr.reduce((a, v) => a + v, 0);
-        if (!(total > 0) || total > 60) return DEFAULT_LEVELS;
+        if (!(total > 0) || total > 60) return FALLBACK_LEVELS;
         return Math.max(DEFAULT_LEVELS, Math.min(HARD_MAX_LEVELS, arr.length));
     } catch (e) {
-        console.warn('Team levels setting not readable, using 5:', e);
-        return DEFAULT_LEVELS;
+        console.warn('Team levels setting not readable, using 10:', e);
+        return FALLBACK_LEVELS;
     }
 }
 
