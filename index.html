@@ -327,6 +327,21 @@
     .lv-3 .pct { color: var(--rnd-blue); }   .lv-3 .bar > i { width: 25%;  background: var(--rnd-blue); }
     .lv-4 .pct { color: var(--rnd-violet); } .lv-4 .bar > i { width: 12.5%; background: var(--rnd-violet); }
     .lv-5 .pct { color: var(--rnd-pink); }   .lv-5 .bar > i { width: 12.5%; background: var(--rnd-pink); }
+    .lv-6 .pct { color: #fbbf24; }  .lv-6 .bar > i { width: 12.5%; background: #fbbf24; }
+    .lv-7 .pct { color: #22d3ee; }  .lv-7 .bar > i { width: 12.5%; background: #22d3ee; }
+    .lv-8 .pct { color: #fb923c; }  .lv-8 .bar > i { width: 12.5%; background: #fb923c; }
+    .lv-9 .pct { color: #c084fc; }  .lv-9 .bar > i { width: 6.25%; background: #c084fc; }
+    .lv-10 .pct { color: #94a3b8; } .lv-10 .bar > i { width: 6.25%; background: #94a3b8; }
+    .level-list { gap: 9px; }
+    .level { padding: 11px 18px; }
+    .fixed-title { margin: 44px 0 18px; font-size: 1.2rem; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center; }
+    .fixed-title i { color: #c4b5fd; }
+    .fixed-title small { font-size: .85rem; font-weight: 500; color: var(--rnd-muted); }
+    .plans-grid.fixed-grid { grid-template-columns: repeat(2, 1fr); max-width: 760px; margin: 0 auto; }
+    .plan.fixed { border-color: rgba(167,139,250,0.35); background: linear-gradient(180deg, rgba(167,139,250,0.07), var(--rnd-surface) 45%); }
+    .plan.fixed .plan-name { color: #c4b5fd; }
+    .plan.fixed li i { color: #a78bfa; }
+    .levels-inline { flex-wrap: wrap; }
 
     .example { display: flex; flex-direction: column; }
     .example h3 { font-size: 1.15rem; margin-bottom: 6px; }
@@ -394,7 +409,7 @@
       .menu-toggle { display: inline-flex; }
       .hero { padding: 48px 0 64px; }
       .hero-grid { grid-template-columns: 1fr; gap: 40px; }
-      .plans-grid { grid-template-columns: 1fr; max-width: 480px; margin: 0 auto; }
+      .plans-grid, .plans-grid.fixed-grid { grid-template-columns: 1fr; max-width: 480px; margin: 0 auto; }
       .plan.featured { margin-top: 10px; }
       .ref-wrap { grid-template-columns: 1fr; }
       .wd-grid { grid-template-columns: 1fr 1fr; }
@@ -483,7 +498,7 @@
         <span class="pill pill-gold"><i class="bi bi-database" aria-hidden="true"></i> Total Supply: 20,000 RND</span>
 
         <h1>Stake RND Tokens.<br><span class="grad">Earn Up to 100% Bonus.</span></h1>
-        <p class="hero-lead">Lock your tokens and receive rewards through daily automatic release. Refer friends and earn commission across five levels of your network.</p>
+        <p class="hero-lead">Lock your tokens and receive rewards through daily automatic release. Refer friends and earn commission across ten levels of your network.</p>
 
         <div class="hero-cta">
           <a href="register.html" class="btn btn-primary btn-lg">Get Started <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
@@ -504,6 +519,11 @@
             <span>L3<b>2%</b></span>
             <span>L4<b>1%</b></span>
             <span>L5<b>1%</b></span>
+            <span>L6<b>1%</b></span>
+            <span>L7<b>1%</b></span>
+            <span>L8<b>1%</b></span>
+            <span>L9<b>0.5%</b></span>
+            <span>L10<b>0.5%</b></span>
           </div>
         </div>
       </div>
@@ -518,7 +538,7 @@
           <div class="dur">6<small>MONTHS</small></div>
           <div class="meta">
             <strong>180 days lock</strong>
-            <span>Min $10</span>
+            <span>$10 – $50 • one time</span>
             <div class="bar"><i style="width:25%"></i></div>
           </div>
           <div class="bonus">25%<small>bonus</small></div>
@@ -528,7 +548,7 @@
           <div class="dur">12<small>MONTHS</small></div>
           <div class="meta">
             <strong>365 days lock</strong>
-            <span>Min $100</span>
+            <span>Min $10 • no maximum</span>
             <div class="bar"><i style="width:60%"></i></div>
           </div>
           <div class="bonus">60%<small>bonus</small></div>
@@ -538,10 +558,19 @@
           <div class="dur">18<small>MONTHS</small></div>
           <div class="meta">
             <strong>540 days lock</strong>
-            <span>Min $200</span>
+            <span>Min $10 • no maximum</span>
             <div class="bar"><i style="width:100%"></i></div>
           </div>
           <div class="bonus">100%<small>bonus</small></div>
+        </div>
+
+        <div class="plan-row" style="border-color:rgba(167,139,250,0.35)">
+          <div class="dur" style="background:rgba(167,139,250,0.14);color:#c4b5fd">FIX<small>6 / 12 M</small></div>
+          <div class="meta">
+            <strong>Fixed plans • Min $10</strong>
+            <span>All RND in your Fixed Wallet</span>
+          </div>
+          <div class="bonus" style="color:#c4b5fd">40–100%<small>bonus</small></div>
         </div>
 
         <div class="mini-grid">
@@ -565,7 +594,7 @@
     <div class="container stats-grid">
       <div class="stat"><div class="num">20,000</div><div class="lbl">Total RND supply</div></div>
       <div class="stat"><div class="num">Up to 100%</div><div class="lbl">Staking bonus</div></div>
-      <div class="stat"><div class="num">5 Levels</div><div class="lbl">Referral commission</div></div>
+      <div class="stat"><div class="num">10 Levels</div><div class="lbl">Referral commission</div></div>
       <div class="stat"><div class="num">24–48 h</div><div class="lbl">Withdrawal processing</div></div>
     </div>
   </div>
@@ -598,7 +627,7 @@
         <div class="card reveal">
           <div class="icon-box"><i class="bi bi-people" aria-hidden="true"></i></div>
           <h3>Multi-Level Referral</h3>
-          <p>Earn 8% + 4% + 2% + 1% + 1% from package purchases across your referral network.</p>
+          <p>Earn 8% + 4% + 2% + 1% + 1% + 1% + 1% + 1% + 0.5% + 0.5% from package purchases across 10 levels of your network.</p>
         </div>
         <div class="card reveal">
           <div class="icon-box"><i class="bi bi-wallet2" aria-hidden="true"></i></div>
@@ -618,7 +647,7 @@
         <div class="card reveal">
           <div class="icon-box"><i class="bi bi-shield-lock" aria-hidden="true"></i></div>
           <h3>Protected Withdrawals</h3>
-          <p>A separate withdrawal password adds an extra check before any funds leave your account.</p>
+          <p>An 8-digit Security PIN, checked by our server, protects every withdrawal and transfer.</p>
         </div>
       </div>
     </div>
@@ -643,7 +672,7 @@
         </div>
         <div class="card step reveal">
           <h3>Choose a plan</h3>
-          <p>Pick a 6, 12 or 18 month package. Longer plans carry a higher bonus.</p>
+          <p>Pick a 6, 12 or 18 month package or a Fixed package. Longer plans carry a higher bonus.</p>
         </div>
         <div class="card step reveal">
           <h3>Receive daily release</h3>
@@ -659,7 +688,7 @@
       <div class="section-head reveal">
         <span class="eyebrow">Staking Plans</span>
         <h2>Choose the plan that <span class="text-green">fits your goals</span></h2>
-        <p>All plans include daily automatic release with pending release support.</p>
+        <p>Daily plans release RND every day. Fixed plans keep all RND in your Fixed Wallet until maturity.</p>
       </div>
 
       <div class="plans-grid">
@@ -667,9 +696,10 @@
         <div class="plan reveal">
           <div class="plan-name">6 Months</div>
           <div class="plan-bonus">25%<small>bonus</small></div>
-          <div class="plan-min">Minimum <b>$10</b> • 180 days</div>
+          <div class="plan-min">Minimum <b>$10</b> • Maximum <b>$50</b> • 180 days</div>
           <ul>
             <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>25% bonus on staked RND</li>
+            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>Can be taken only once per account</li>
             <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>180 days lock</li>
             <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>Daily automatic release</li>
             <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>Pending release support</li>
@@ -681,7 +711,7 @@
         <div class="plan reveal">
           <div class="plan-name">12 Months</div>
           <div class="plan-bonus">60%<small>bonus</small></div>
-          <div class="plan-min">Minimum <b>$100</b> • 365 days</div>
+          <div class="plan-min">Minimum <b>$10</b> • No maximum • 365 days</div>
           <ul>
             <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>60% bonus on staked RND</li>
             <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>365 days lock</li>
@@ -696,12 +726,43 @@
           <span class="pill pill-gold plan-tag"><i class="bi bi-star-fill" aria-hidden="true"></i>Highest bonus</span>
           <div class="plan-name">18 Months</div>
           <div class="plan-bonus">100%<small>bonus</small></div>
-          <div class="plan-min">Minimum <b>$200</b> • 540 days</div>
+          <div class="plan-min">Minimum <b>$10</b> • No maximum • 540 days</div>
           <ul>
             <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>100% bonus on staked RND</li>
             <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>540 days lock</li>
             <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>Daily automatic release</li>
             <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>Pending release support</li>
+          </ul>
+          <a href="register.html" class="btn btn-primary btn-block">Start Now</a>
+        </div>
+      </div>
+
+      <h3 class="fixed-title reveal"><i class="bi bi-safe" aria-hidden="true"></i> Fixed Plans <small>• all RND goes to your Fixed Wallet</small></h3>
+      <div class="plans-grid fixed-grid">
+        <!-- 6 Months Fixed -->
+        <div class="plan fixed reveal">
+          <div class="plan-name">6 Months Fixed</div>
+          <div class="plan-bonus">40%<small>bonus</small></div>
+          <div class="plan-min">Minimum <b>$10</b> • 180 days</div>
+          <ul>
+            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>40% bonus on staked RND</li>
+            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>All RND kept in your Fixed Wallet</li>
+            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>Released to your RND Wallet after maturity</li>
+            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>No daily release during the plan</li>
+          </ul>
+          <a href="register.html" class="btn btn-ghost btn-block">Start Now</a>
+        </div>
+
+        <!-- 12 Months Fixed -->
+        <div class="plan fixed reveal">
+          <div class="plan-name">12 Months Fixed</div>
+          <div class="plan-bonus">100%<small>bonus</small></div>
+          <div class="plan-min">Minimum <b>$10</b> • 365 days</div>
+          <ul>
+            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>100% bonus on staked RND</li>
+            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>All RND kept in your Fixed Wallet</li>
+            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>Released to your RND Wallet after maturity</li>
+            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i>No daily release during the plan</li>
           </ul>
           <a href="register.html" class="btn btn-primary btn-block">Start Now</a>
         </div>
@@ -725,6 +786,11 @@
           <div class="level lv-3"><span class="lv">Level 3</span><div class="bar"><i></i></div><span class="pct">2%</span></div>
           <div class="level lv-4"><span class="lv">Level 4</span><div class="bar"><i></i></div><span class="pct">1%</span></div>
           <div class="level lv-5"><span class="lv">Level 5</span><div class="bar"><i></i></div><span class="pct">1%</span></div>
+          <div class="level lv-6"><span class="lv">Level 6</span><div class="bar"><i></i></div><span class="pct">1%</span></div>
+          <div class="level lv-7"><span class="lv">Level 7</span><div class="bar"><i></i></div><span class="pct">1%</span></div>
+          <div class="level lv-8"><span class="lv">Level 8</span><div class="bar"><i></i></div><span class="pct">1%</span></div>
+          <div class="level lv-9"><span class="lv">Level 9</span><div class="bar"><i></i></div><span class="pct">0.5%</span></div>
+          <div class="level lv-10"><span class="lv">Level 10</span><div class="bar"><i></i></div><span class="pct">0.5%</span></div>
         </div>
 
         <div class="card example reveal">
@@ -738,8 +804,13 @@
               <tr><td>Level 3</td><td>2%</td><td>$2.00</td></tr>
               <tr><td>Level 4</td><td>1%</td><td>$1.00</td></tr>
               <tr><td>Level 5</td><td>1%</td><td>$1.00</td></tr>
+              <tr><td>Level 6</td><td>1%</td><td>$1.00</td></tr>
+              <tr><td>Level 7</td><td>1%</td><td>$1.00</td></tr>
+              <tr><td>Level 8</td><td>1%</td><td>$1.00</td></tr>
+              <tr><td>Level 9</td><td>0.5%</td><td>$0.50</td></tr>
+              <tr><td>Level 10</td><td>0.5%</td><td>$0.50</td></tr>
             </tbody>
-            <tfoot><tr><td>Total across 5 levels</td><td>16%</td><td>$16.00</td></tr></tfoot>
+            <tfoot><tr><td>Total across 10 levels</td><td>20%</td><td>$20.00</td></tr></tfoot>
           </table>
           <div class="note"><i class="bi bi-info-circle" aria-hidden="true"></i><span>Each upline member receives only the rate for their own level.</span></div>
         </div>
@@ -790,7 +861,7 @@
       <div class="faq">
         <details class="reveal">
           <summary>What is the minimum amount to start? <i class="bi bi-plus-lg" aria-hidden="true"></i></summary>
-          <p>The minimum deposit is 10 USDT. The 6 month plan starts at $10, the 12 month plan at $100 and the 18 month plan at $200.</p>
+          <p>The minimum deposit is 10 USDT. Every plan starts at $10. The 6 month plan allows $10 to $50 and can be taken only once per account; the 12 and 18 month plans and the Fixed plans have no maximum.</p>
         </details>
         <details class="reveal">
           <summary>How does the daily release work? <i class="bi bi-plus-lg" aria-hidden="true"></i></summary>
@@ -802,7 +873,7 @@
         </details>
         <details class="reveal">
           <summary>When is referral commission paid? <i class="bi bi-plus-lg" aria-hidden="true"></i></summary>
-          <p>Commission is credited to the Referral Wallet of each eligible upline member after a successful package purchase, up to five levels deep.</p>
+          <p>Commission is credited to the Referral Wallet of each eligible upline member after a successful package purchase, up to ten levels deep (8%, 4%, 2%, 1%, 1%, 1%, 1%, 1%, 0.5%, 0.5%).</p>
         </details>
         <details class="reveal">
           <summary>How long do withdrawals take? <i class="bi bi-plus-lg" aria-hidden="true"></i></summary>
