@@ -39,6 +39,8 @@ import {
 } from "firebase/auth";
 import { getDatabase, ref, get, update, onValue, query, orderByChild, equalTo } from "firebase/database";
 import { rankByBusiness } from "./rank-config.js?v=20261203";
+import { getFunctions } from "firebase/functions";
+import { createPinKit } from "./security-pin.js?v=20261222";
 
 const firebaseConfig = {
     apiKey: "AIzaSyAz-TLmOhiy-_vHHmIjW8gyIOqTR_PT9o0",
@@ -54,6 +56,9 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
+// v-PIN (22 Dec 2026): Security PIN card (Change PIN / Forgot PIN)
+const fns = getFunctions(app, 'asia-southeast1');
+let pinKit = null;
 
 const DOMAIN = "https://staking.rndrandigital.com";
 const REGISTER_URL = `${DOMAIN}/register.html`;
@@ -219,14 +224,12 @@ async function loadDirectCount(uid) {
 }
 
 async function loadSecurity(uid) {
-    const [tp, wp, addr] = await Promise.all([
-        get(ref(db, `users/${uid}/transferPasswordHash`)),
-        get(ref(db, `users/${uid}/withdrawalSettings/passwordHash`)),
+    const [pin, addr] = await Promise.all([
+        get(ref(db, `users/${uid}/pinSet`)),
         get(ref(db, `users/${uid}/withdrawalSettings/savedAddress`))
     ].map((p) => p.catch(() => null)));
     return {
-        transfer: !!(tp && tp.exists() && tp.val()),
-        withdraw: !!(wp && wp.exists() && wp.val()),
+        pin: !!(pin && pin.exists() && pin.val() === true),
         address: addr && addr.exists() ? String(addr.val() || '') : ''
     };
 }
@@ -300,14 +303,19 @@ function render(sec, stats, direct) {
                 <div class="id-row"><div><span class="id-label">User ID</span><code>${escapeHtml(uid)}</code></div><button type="button" class="copy-btn" data-copy="${escapeHtml(uid)}" data-label="User ID"><i class="bi bi-clipboard"></i></button></div>
                 <div class="id-row"><div><span class="id-label">Referral Code</span><code>${escapeHtml(code || '—')}</code></div>${code ? `<button type="button" class="copy-btn" data-copy="${escapeHtml(code)}" data-label="Referral code"><i class="bi bi-clipboard"></i></button>` : ''}</div>
                 ${link ? `<div class="id-row"><div><span class="id-label">Referral Link</span><code>${escapeHtml(link)}</code></div><button type="button" class="copy-btn" data-copy="${escapeHtml(link)}" data-label="Referral link"><i class="bi bi-clipboard"></i></button></div>` : ''}
-                <div class="id-row"><div><span class="id-label">Team Members (5 levels)</span><code>${team}</code></div></div>
+                <div class="id-row"><div><span class="id-label">Team Members (all levels)</span><code>${team}</code></div></div>
             </div>
 
             <div class="card-glass">
                 <div class="section-head"><h2><i class="bi bi-shield-check"></i>Security Status</h2></div>
                 ${secRow(verified, 'bi-envelope-check', 'Email verified', 'Your email is verified.', 'Email not verified yet.', null)}
-                ${secRow(sec.transfer, 'bi-send-check', 'Transfer password', 'Set — needed for every transfer.', 'Not set yet.', 'transfer.html', sec.transfer ? 'Open' : 'Set up')}
-                ${secRow(sec.withdraw, 'bi-key', 'Withdrawal password', 'Set — needed for every withdrawal.', 'Not set yet.', 'withdrawal.html', sec.withdraw ? 'Open' : 'Set up')}
+                <div class="sec-row ${sec.pin ? 'ok' : 'warn'}">
+                    <div class="sec-ico"><i class="bi bi-shield-lock"></i></div>
+                    <div class="sec-main"><div class="sec-title">Security PIN (8 digits)</div><div class="sec-sub">${sec.pin ? 'Set — needed for every Withdraw and Transfer.' : 'Not set yet.'}</div></div>
+                    ${sec.pin
+                        ? '<span style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button type="button" class="sec-cta" style="border:0;cursor:pointer;font-family:inherit" id="pinChangeBtn">Change PIN</button><button type="button" class="sec-cta" style="border:0;cursor:pointer;font-family:inherit" id="pinForgotBtn">Forgot PIN</button></span>'
+                        : '<button type="button" class="sec-cta" style="border:0;cursor:pointer;font-family:inherit" id="pinSetBtn">Set PIN</button>'}
+                </div>
                 ${secRow(!!sec.address, 'bi-wallet2', 'Withdrawal address', 'Saved: ' + escapeHtml(masked), 'No address saved yet.', 'withdrawal.html', 'Open')}
             </div>
         </div>
@@ -546,6 +554,14 @@ onAuthStateChanged(auth, async (user) => {
         const badge = $('referralBadge');
         if (badge) badge.textContent = direct;
         render(sec, stats, direct);
+        // Security PIN buttons (server does the work)
+        if (!pinKit) pinKit = createPinKit({ auth, db, fns, toast: showToast });
+        const bindPin = () => {
+            $('pinChangeBtn')?.addEventListener('click', () => pinKit.openChange());
+            $('pinForgotBtn')?.addEventListener('click', () => pinKit.openForgot());
+            $('pinSetBtn')?.addEventListener('click', async () => { if (await pinKit.ensureSetup({ mandatory: false })) location.reload(); });
+        };
+        bindPin();
     } catch (error) {
         console.error('Error loading profile:', error);
         $('profileContent').innerHTML = `
