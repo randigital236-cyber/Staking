@@ -2,6 +2,8 @@
 // v13.1 (22 Dec 2026): after login, a member without a Security PIN is
 //   asked to set his 8-digit PIN (security-pin.js, saved by the server).
 // v13.2: after EVERY e-mail/password login the PIN is asked before use.
+// v13.4 (23 Dec 2026): also asked when the member opens the dashboard after
+//   being away from the site for more than 3 minutes (see security-pin.js).
 // ============================================================
 // RND STAKING PLATFORM - DASHBOARD.JS (v13, 2026 redesign)
 // ============================================================
@@ -84,7 +86,7 @@ import {
     startAt, endAt, increment
 } from "firebase/database";
 import { getFunctions, httpsCallable } from "firebase/functions";
-import { createPinKit } from "./security-pin.js?v=20261222";
+import { createPinKit } from "./security-pin.js?v=20261223";
 
 // ============================================================
 // FIREBASE CONFIG (unchanged)
