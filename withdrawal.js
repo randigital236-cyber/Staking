@@ -64,7 +64,7 @@ import {
     query, orderByKey, limitToLast, onValue
 } from "firebase/database";
 import { getFunctions, httpsCallable } from "firebase/functions";
-import { createPinKit } from "./security-pin.js?v=20261222";
+import { createPinKit } from "./security-pin.js?v=20261223";
 
 // ============================================================
 // 🔥 FIREBASE CONFIG
