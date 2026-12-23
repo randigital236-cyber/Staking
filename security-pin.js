@@ -2,6 +2,11 @@
 // RND STAKING - SECURITY PIN (v1.1, 22 Dec 2026)
 // v1.1: loginGate() — after every e-mail/password login the member must
 //       enter his PIN before using the dashboard (Forgot PIN / Logout shown).
+// v1.2 (23 Dec 2026): the dashboard also asks the PIN when the member comes
+//       back after being away from the site for more than 3 minutes
+//       (saved link, closed tab, other app). Moving between pages inside the
+//       site never asks (pin-alive.js keeps the time fresh on every page).
+//       Withdraw / Transfer still ask the PIN only when sending.
 // ------------------------------------------------------------
 // One 8-digit Security PIN for Withdraw and Transfer
 // (replaces the old Withdrawal Password and Transfer Password).
@@ -243,20 +248,45 @@ export function createPinKit({ auth, db, fns, toast }) {
         try { await signOut(auth); } catch (_) { /* ignore */ }
         location.replace('login.html');
     }
-    const markOk = () => { try { const u = auth.currentUser; if (u) { localStorage.setItem('rnd_pin_ok', u.uid); localStorage.removeItem('rnd_pin_need'); } } catch (_) { /* ignore */ } };
+    const AWAY_MS = 3 * 60 * 1000;   // v1.2: away from the site longer than this → dashboard asks the PIN
+    const markOk = () => { try { const u = auth.currentUser; if (u) { localStorage.setItem('rnd_pin_ok', u.uid); localStorage.setItem('rnd_pin_seen', String(Date.now())); localStorage.removeItem('rnd_pin_need'); } } catch (_) { /* ignore */ } };
+    const needPin = (uid) => {
+        try {
+            if (localStorage.getItem('rnd_pin_need') === '1') return true;
+            if (localStorage.getItem('rnd_pin_ok') !== uid) return true;
+            const seen = Number(localStorage.getItem('rnd_pin_seen') || 0);
+            return !(seen > 0 && Date.now() - seen <= AWAY_MS);
+        } catch (_) { return true; }
+    };
+    const touch = () => { try { if (localStorage.getItem('rnd_pin_ok')) localStorage.setItem('rnd_pin_seen', String(Date.now())); } catch (_) { /* ignore */ } };
 
     // ---------- PIN AFTER LOGIN (v1.1) ----------
     // login.js marks every e-mail/password login (rnd_pin_need). The dashboard
     // then asks the PIN once for that login. No PIN yet → set one first.
     // (This is a website check; the money itself is protected by the SERVER,
     //  which checks the PIN again on every Withdraw and Transfer.)
+    let gateOpen = false, watching = false;
     async function loginGate() {
+        if (gateOpen) return false;
         const u = auth.currentUser;
         if (!u) return true;
-        if (!(await hasPin(true))) { const ok = await ensureSetup({ mandatory: true }); if (ok) markOk(); return ok; }
-        let need = true;
-        try { need = localStorage.getItem('rnd_pin_need') === '1' || localStorage.getItem('rnd_pin_ok') !== u.uid; } catch (_) { need = true; }
-        if (!need) return true;
+        // v1.2: while this page is open and visible the time stays fresh;
+        // coming back to this tab after > 3 minutes away asks again
+        if (!watching) {
+            watching = true;
+            setInterval(() => { if (!gateOpen && document.visibilityState === 'visible' && !needPin(u.uid)) touch(); }, 20000);
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState !== 'visible') { if (!gateOpen && !needPin(u.uid)) touch(); return; }
+                if (needPin(u.uid)) loginGate(); else touch();
+            });
+            window.addEventListener('pagehide', () => { if (!gateOpen && !needPin(u.uid)) touch(); });
+        }
+        if (!(await hasPin(true))) { gateOpen = true; const ok = await ensureSetup({ mandatory: true }); gateOpen = false; if (ok) markOk(); return ok; }
+        if (!needPin(u.uid)) { touch(); return true; }
+        gateOpen = true;
+        try { return await askGate(); } finally { gateOpen = false; }
+    }
+    async function askGate() {
         for (;;) {
             let unlocked = false;
             const r = await askPin({
