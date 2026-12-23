@@ -40,7 +40,7 @@ import {
 import { getDatabase, ref, get, update, onValue, query, orderByChild, equalTo } from "firebase/database";
 import { rankByBusiness } from "./rank-config.js?v=20261203";
 import { getFunctions } from "firebase/functions";
-import { createPinKit } from "./security-pin.js?v=20261222";
+import { createPinKit } from "./security-pin.js?v=20261223";
 
 const firebaseConfig = {
     apiKey: "AIzaSyAz-TLmOhiy-_vHHmIjW8gyIOqTR_PT9o0",
