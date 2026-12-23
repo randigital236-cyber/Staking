@@ -60,7 +60,7 @@ import {
     limitToLast
 } from "firebase/database";
 import { getFunctions, httpsCallable } from "firebase/functions";
-import { createPinKit } from "./security-pin.js?v=20261222";
+import { createPinKit } from "./security-pin.js?v=20261223";
 
 const firebaseConfig = {
     apiKey: "AIzaSyAz-TLmOhiy-_vHHmIjW8gyIOqTR_PT9o0",
