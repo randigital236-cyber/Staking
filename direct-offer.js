@@ -506,7 +506,8 @@ function buildOfferShell() {
                 <div class="section-head"><h2><i class="bi bi-gift"></i>${C.percent}% on every direct package${minTxt ? ` of ${minTxt}+` : ""}</h2></div>
                 <div class="of-tiers">
                     <div class="of-tier head"><span>Direct referral buys</span><span>You get</span><span></span></div>
-                    ${(C.minPackage > 0 ? [1, 1.5, 2.5, 5, 10].map((k) => Math.round(C.minPackage * k)) : [10, 50, 100, 500, 1000]).map((a) => `<div class="of-tier"><span>$${a.toLocaleString("en-US")} package</span><b>$${fmt(a * C.percent / 100)}</b><span></span></div>`).join("")}
+                    ${[...new Set([Math.round(num(C.minPackage)) || 10, 100, 250, 500, 1000, 1500, 2000].filter((x) => x >= num(C.minPackage)))].sort((x, y) => x - y).map((a) => `<div class="of-tier"><span>$${a.toLocaleString("en-US")} package</span><b>$${fmt(a * C.percent / 100)}</b><span></span></div>`).join("")}
+                    <div class="of-tier"><span>Any bigger package</span><b>${C.percent}% of the amount</b><span></span></div>
                     ${minTxt ? `<div class="of-tier no"><span>Below ${minTxt}</span><b>Not eligible</b><span></span></div>` : ""}
                     <div class="of-tier"><span><b>Your direct business in the offer</b></span><b id="ofBusiness">$0.00</b><span id="ofBusinessNote"></span></div>
                 </div>
