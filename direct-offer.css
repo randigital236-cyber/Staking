@@ -164,3 +164,50 @@
 .cf0{background:#facc15}.cf1{background:#f472b6;width:6px;height:6px;border-radius:50%}.cf2{background:#22d3ee}.cf3{background:#a78bfa;height:8px}.cf4{background:#fde68a;width:5px}.cf5{background:#34d399;width:6px;height:6px;border-radius:50%}
 @keyframes nyFall{0%{transform:translateY(0) rotate(0)}100%{transform:translateY(420px) rotate(540deg);opacity:0}}
 @media (max-width:760px){.fw{transform:scale(.7)}.fw3,.fw6{display:none}.ny-year b{font-size:2.6rem}}
+
+/* v7.1 — keep the New Year celebration on phones that have
+   "Remove animations" / battery saver on (dashboard.css turns every
+   animation off for prefers-reduced-motion; these ID rules win). */
+@media (prefers-reduced-motion:reduce){
+  #offerRoot.ny .ny-sky .fw{animation:nyBurst 3.6s ease-out infinite!important}
+  #offerRoot.ny .ny-sky .cf{animation:nyFall 6s linear infinite!important}
+  #offerRoot.ny .ny-year b{animation:nyShine 5s linear infinite!important}
+  #offerRoot.ny .of-hero::after{animation:nyTwinkle 4s ease-in-out infinite alternate!important}
+  #offerRoot.ny .ny-sky .fw1{animation-delay:0s!important}
+  #offerRoot.ny .ny-sky .fw2{animation-delay:1.1s!important}
+  #offerRoot.ny .ny-sky .fw3{animation-delay:2.2s!important}
+  #offerRoot.ny .ny-sky .fw4{animation-delay:.6s!important}
+  #offerRoot.ny .ny-sky .fw5{animation-delay:1.7s!important}
+  #offerRoot.ny .ny-sky .fw6{animation-delay:2.8s!important}
+}
+/* phones: spread the fireworks over the tall card */
+@media (max-width:760px){
+  #offerRoot.ny .fw1{top:6%;left:72%}
+  #offerRoot.ny .fw2{top:24%;left:86%}
+  #offerRoot.ny .fw3{display:block;top:44%;left:12%}
+  #offerRoot.ny .fw4{top:60%;left:84%}
+  #offerRoot.ny .fw5{top:78%;left:20%}
+  #offerRoot.ny .fw6{display:block;top:90%;left:78%}
+  @keyframes nyFall{0%{transform:translateY(0) rotate(0)}100%{transform:translateY(1100px) rotate(720deg);opacity:0}}
+  #offerRoot.ny .ny-sky .cf{animation-duration:9s}
+}
+
+/* confetti delays (must be !important so phones with reduced motion keep them spread out) */
+#offerRoot.ny .ny-sky b.cf:nth-of-type(1){animation-delay:0.00s!important}
+#offerRoot.ny .ny-sky b.cf:nth-of-type(2){animation-delay:0.37s!important}
+#offerRoot.ny .ny-sky b.cf:nth-of-type(3){animation-delay:0.74s!important}
+#offerRoot.ny .ny-sky b.cf:nth-of-type(4){animation-delay:1.11s!important}
+#offerRoot.ny .ny-sky b.cf:nth-of-type(5){animation-delay:1.48s!important}
+#offerRoot.ny .ny-sky b.cf:nth-of-type(6){animation-delay:1.85s!important}
+#offerRoot.ny .ny-sky b.cf:nth-of-type(7){animation-delay:2.22s!important}
+#offerRoot.ny .ny-sky b.cf:nth-of-type(8){animation-delay:2.59s!important}
+#offerRoot.ny .ny-sky b.cf:nth-of-type(9){animation-delay:2.96s!important}
+#offerRoot.ny .ny-sky b.cf:nth-of-type(10){animation-delay:3.33s!important}
+#offerRoot.ny .ny-sky b.cf:nth-of-type(11){animation-delay:3.70s!important}
+#offerRoot.ny .ny-sky b.cf:nth-of-type(12){animation-delay:4.07s!important}
+#offerRoot.ny .ny-sky b.cf:nth-of-type(13){animation-delay:4.44s!important}
+#offerRoot.ny .ny-sky b.cf:nth-of-type(14){animation-delay:4.81s!important}
+#offerRoot.ny .ny-sky b.cf:nth-of-type(15){animation-delay:5.18s!important}
+#offerRoot.ny .ny-sky b.cf:nth-of-type(16){animation-delay:5.55s!important}
+#offerRoot.ny .ny-sky b.cf:nth-of-type(17){animation-delay:5.92s!important}
+#offerRoot.ny .ny-sky b.cf:nth-of-type(18){animation-delay:6.29s!important}
