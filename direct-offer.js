@@ -3,9 +3,9 @@
 // ------------------------------------------------------------
 // v7 changes (vs v6) — same database paths, same Firebase Rules:
 //   - "Minimum package" from Offer Settings (config.minPackage) is shown
-//     clearly: packages below it do not count (e.g. New Year: $100+ only).
+//     clearly: packages below it do not count (e.g. New Year: $50+ only).
 //   - Page refreshes the reward every 60 s while the offer is live, so a new
-//     $100+ direct package shows up almost at once (Refresh button = instant).
+//     $50+ direct package shows up almost at once (Refresh button = instant).
 //   - ONLY the Happy New Year 2027 offer is used. Its data is saved in its own
 //     place: direct_offer/new_year_2027/... (Christmas 2026 data is never read
 //     or shown). The general rule direct_offer/$offer covers it — no rule change.
@@ -76,7 +76,7 @@ const OFFER_ROOT = "direct_offer";
 const OFFER_ID = "new_year_2027";
 const DEFAULT_OFFER = {
     id: OFFER_ID, name: "Happy New Year Offer 2027", title: "🎆 Happy New Year Offer",
-    percent: 15, minPackage: 100, minWithdraw: 1,
+    percent: 15, minPackage: 50, minWithdraw: 1,
     start: Date.parse("2027-01-01T00:00:00+05:30"),
     end: Date.parse("2027-01-10T23:59:59.999+05:30"),
     withdrawFrom: Date.parse("2027-01-11T00:00:00+05:30"),
