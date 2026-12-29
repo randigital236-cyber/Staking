@@ -1,5 +1,17 @@
 // ============================================================
-// EARNING-OVERVIEW.JS — v2 (11 Dec 2026)
+// EARNING-OVERVIEW.JS — v3 (29 Dec 2026)
+// v3: new card "Direct Offer Income (Lifetime)". READ ONLY — it adds up what
+//     is already saved in Firebase for this user (no new data, no rule change):
+//       direct_offer/list                      → all offers
+//       direct_offer/{id}/config               → offer name + dates
+//       direct_offer/{id}/user_claims/{uid}    → reward earned in that offer
+//       direct_offer/{id}/user_withdrawals/{uid} → withdrawals + status
+//       users/{uid}/offer_transactions         → extra history (offers whose
+//                                                 data is no longer in the list)
+//     Offer income is EXTRA: it is not part of the earning limit (3X).
+//     Deleted old data simply is not counted.
+// ------------------------------------------------------------
+// v2 (11 Dec 2026)
 // v2: the multiplier always comes from the admin panel (1X–6X, e.g. 2X,
 //     3X, 4.5X, 6X) — every label, the hold reason and the upgrade note use
 //     it. Own-package rank condition removed (rank needs Team Business
@@ -62,6 +74,7 @@ function render(o) {
     const m0 = num(o.multiplier);
     const mult = m0 >= 1 && m0 <= 6 ? +m0.toFixed(2) : 2;
     const limitText = `${mult}X earning limit reached`;
+    LIMIT_X = mult;
 
     $('eoContent').innerHTML = `
     <section class="card-glass eo-hero ${st.cls}">
@@ -112,6 +125,8 @@ function render(o) {
       </div>
     </section>
 
+    <section class="card-glass eo-offer" id="eoOffer" hidden></section>
+
     <section class="eo-cols">
       <div class="card-glass">
         <div class="section-head"><h2><i class="bi bi-trophy"></i>Rank Rewards</h2></div>
@@ -159,6 +174,99 @@ function render(o) {
     </section>`;
 }
 
+// ============================================================
+// Direct Offer Income (Lifetime) — read only
+// ============================================================
+let LIMIT_X = 0;
+const OFFER_ROOT = 'direct_offer';
+const OK_ID = /^[a-z0-9_]{3,40}$/;
+const soft = (p) => p.then((s) => (s && s.val()) || null, () => null);
+
+function ensureOfferBox() {
+    if (!$('eoOffer')) $('eoContent').insertAdjacentHTML('beforeend', '<section class="card-glass eo-offer" id="eoOffer" hidden></section>');
+}
+
+async function loadOfferIncome(uid) {
+    try {
+        const [list, txs] = await Promise.all([soft(get(ref(db, `${OFFER_ROOT}/list`))), soft(get(ref(db, `users/${uid}/offer_transactions`)))]);
+        const ids = Object.keys(list || {}).filter((id) => OK_ID.test(id));
+        const offers = await Promise.all(ids.map(async (id) => {
+            const [cfg, claims, wds] = await Promise.all([
+                soft(get(ref(db, `${OFFER_ROOT}/${id}/config`))),
+                soft(get(ref(db, `${OFFER_ROOT}/${id}/user_claims/${uid}`))),
+                soft(get(ref(db, `${OFFER_ROOT}/${id}/user_withdrawals/${uid}`)))
+            ]);
+            const o = { id, name: String((cfg && cfg.name) || list[id] || id), start: num(cfg && cfg.start), end: num(cfg && cfg.end), claimed: 0, paid: 0, pending: 0, wids: new Set() };
+            Object.values(claims || {}).forEach((c) => { o.claimed += num(c && c.reward); });
+            Object.entries(wds || {}).forEach(([wid, w]) => addWithdrawal(o, wid, w));
+            return o;
+        }));
+
+        // History saved on the user (catches offers whose own data is gone)
+        const byName = {};
+        offers.forEach((o) => { byName[o.name.toLowerCase()] = o; });
+        const known = new Set(); offers.forEach((o) => o.wids.forEach((w) => known.add(w)));
+        Object.entries(txs || {}).forEach(([txId, t]) => {
+            if (!t || t.type !== 'direct_offer_withdrawal') return;
+            const wid = String(t.withdrawalId || txId);
+            if (known.has(wid)) return;
+            const name = String(t.subtype || 'Direct Offer').replace(/\s*Withdrawal$/i, '').trim() || 'Direct Offer';
+            let o = byName[name.toLowerCase()];
+            if (!o) { o = { id: name, name, start: 0, end: num(t.timestamp), claimed: 0, paid: 0, pending: 0, wids: new Set() }; byName[name.toLowerCase()] = o; offers.push(o); }
+            addWithdrawal(o, wid, t);
+            known.add(wid);
+        });
+
+        const rows = offers.map((o) => {
+            const earned = Math.max(o.claimed, o.paid + o.pending);
+            return { ...o, earned, left: Math.max(0, earned - o.paid - o.pending) };
+        }).filter((o) => o.earned > 0.004).sort((a, b) => (b.end || 0) - (a.end || 0));
+        renderOfferIncome(rows);
+    } catch (e) {
+        console.warn('Offer income skipped:', e);
+    }
+}
+
+function addWithdrawal(o, wid, w) {
+    if (!w) return;
+    const st = String(w.status || 'pending').toLowerCase();
+    const a = num(w.amount);
+    if (st === 'paid') o.paid += a;
+    else if (st === 'pending' || st === 'approved') o.pending += a;
+    o.wids.add(String(wid));
+}
+
+function renderOfferIncome(rows) {
+    ensureOfferBox();
+    const box = $('eoOffer');
+    const t = rows.reduce((a, o) => ({ earned: a.earned + o.earned, paid: a.paid + o.paid, pending: a.pending + o.pending, left: a.left + o.left }), { earned: 0, paid: 0, pending: 0, left: 0 });
+    const range = (o) => o.start && o.end ? `${date(o.start)} – ${date(o.end)}` : (o.end ? date(o.end) : '');
+    box.innerHTML = `
+      <div class="section-head eo-offer-head">
+        <h2><i class="bi bi-gift"></i>Direct Offer Income (Lifetime)</h2>
+        <span class="eo-offer-tag"><i class="bi bi-plus-circle"></i>Extra income · not counted in your ${LIMIT_X ? LIMIT_X + 'X ' : ''}earning limit</span>
+      </div>
+      <div class="eo-grid4">
+        ${stat('Total Offer Income', usd(t.earned), 'from all Direct Offers', '', 'bi-gift', 'var(--rnd-gold)')}
+        ${stat('Received', usd(t.paid), 'paid to your wallet', t.paid > 0 ? 'good' : '', 'bi-check-circle', 'var(--rnd-green)')}
+        ${stat('In Process', usd(t.pending), 'waiting for admin', '', 'bi-hourglass-split', 'var(--rnd-blue)')}
+        ${stat('Not Withdrawn', usd(t.left), 'earned, not requested', '', 'bi-wallet2', 'var(--rnd-violet)')}
+      </div>
+      ${rows.length ? `
+      <div class="eo-offer-list">
+        ${rows.map((o) => `
+          <div class="eo-offer-item">
+            <div class="eo-offer-main"><b>${esc(o.name)}</b><small>${esc(range(o))}</small></div>
+            <div class="eo-offer-amt">
+              <b>${usd(o.earned)}</b>
+              <small>${o.paid > 0 ? `<span class="g">Received ${usd(o.paid)}</span>` : ''}${o.pending > 0 ? `<span class="y">In process ${usd(o.pending)}</span>` : ''}${o.left > 0.004 ? `<span>Not withdrawn ${usd(o.left)}</span>` : ''}</small>
+            </div>
+          </div>`).join('')}
+      </div>` : '<p class="eo-empty">No Direct Offer income yet. Invite direct referrals during an offer to earn extra.</p>'}
+      <p class="eo-note"><i class="bi bi-info-circle"></i><span>Direct Offer rewards are paid separately in USDT. They are extra income and do not use your earning limit. "Received" counts only payments the admin has completed.</span></p>`;
+    box.hidden = false;
+}
+
 function renderComingSoon() {
     $('eoContent').innerHTML = `
       <div class="card-glass state-box">
@@ -199,9 +307,10 @@ onAuthStateChanged(auth, async (user) => {
     try {
         const res = await httpsCallable(fns, 'earningOverview', { timeout: 60000 })({});
         const o = res.data || {};
-        if (!o.ok) { renderError(); return; }
-        if (!o.enabled && !PREVIEW) { renderComingSoon(); return; }
+        if (!o.ok) { renderError(); loadOfferIncome(user.uid); return; }
+        if (!o.enabled && !PREVIEW) { renderComingSoon(); loadOfferIncome(user.uid); return; }
         render(o);
+        loadOfferIncome(user.uid);
     } catch (err) {
         console.error('earningOverview error:', err);
         if (String(err && err.code || '').includes('permission-denied')) {
@@ -210,6 +319,7 @@ onAuthStateChanged(auth, async (user) => {
             return;
         }
         renderError();
+        loadOfferIncome(user.uid);
     }
 });
 
