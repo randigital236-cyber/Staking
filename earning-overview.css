@@ -87,3 +87,21 @@
 @media (max-width:1100px){.eo-cols{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:760px){.eo-big{font-size:1.6rem}.eo-hero{grid-template-columns:minmax(0,1fr);justify-items:center;padding:20px 16px;gap:18px}.eo-hero-main{width:100%}.eo-ring{width:120px;height:120px}}
 @media (max-width:520px){.eo-grid4,.eo-grid2{grid-template-columns:minmax(0,1fr)}.eo-stat{padding:14px}.eo-stat strong{font-size:1.15rem}.eo-big{font-size:1.45rem}.eo-big span{display:block;margin-top:2px}.eo-hero-top{flex-direction:column}}
+
+/* v3 — Direct Offer Income (Lifetime) */
+.eo-offer{border-color:rgba(251,191,36,.28);background:linear-gradient(160deg,rgba(251,191,36,.07),transparent 55%),var(--rnd-surface)}
+.eo-offer-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.eo-offer-head h2 i{color:var(--rnd-gold)}
+.eo-offer-tag{display:inline-flex;align-items:center;gap:6px;padding:5px 12px;border-radius:99px;font-size:.74rem;font-weight:700;color:var(--rnd-gold);background:var(--rnd-gold-soft);border:1px solid rgba(251,191,36,.3)}
+.eo-offer .eo-grid4{margin:6px 0 14px}
+.eo-offer-list{display:grid}
+.eo-offer-item{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--rnd-border)}
+.eo-offer-item:last-child{border-bottom:0}
+.eo-offer-main{min-width:0}
+.eo-offer-main b{display:block;font-size:.92rem}
+.eo-offer-main small{font-size:.74rem;color:var(--rnd-dim)}
+.eo-offer-amt{text-align:right;flex-shrink:0}
+.eo-offer-amt b{display:block;font-size:1rem;color:var(--rnd-gold)}
+.eo-offer-amt small{display:flex;flex-direction:column;gap:1px;font-size:.72rem;color:var(--rnd-muted)}
+.eo-offer-amt .g{color:var(--rnd-green)}
+.eo-offer-amt .y{color:var(--rnd-gold)}
