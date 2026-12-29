@@ -18,7 +18,7 @@
 
   <!-- Shared app shell + page styles -->
   <link rel="stylesheet" href="dashboard.css?v=20261203">
-  <link rel="stylesheet" href="earning-overview.css?v=20261212">
+  <link rel="stylesheet" href="earning-overview.css?v=20261229">
 
   <script type="importmap">
   {
@@ -81,7 +81,7 @@
     <button class="sidebar-toggle" id="sidebarToggle" type="button" aria-label="Open menu" aria-controls="sidebarPanel" aria-expanded="false"><i class="bi bi-list"></i></button>
     <div class="topbar-title">
       <h1>Earning Overview</h1>
-      <span class="topbar-sub">Your earning limit, business and rank rewards</span>
+      <span class="topbar-sub">Your earning limit, business, rank rewards and offer income</span>
     </div>
     <div class="topbar-actions">
       <span class="live-indicator" id="liveIndicator"><span class="pulse"></span><span class="live-text">Live</span></span>
@@ -114,7 +114,7 @@
 <script>
   document.querySelectorAll('.js-year').forEach(function (el) { el.textContent = String(new Date().getFullYear()); });
 </script>
-<script type="module" src="earning-overview.js?v=20261213"></script>
+<script type="module" src="earning-overview.js?v=20261229"></script>
   <script src="pin-alive.js?v=20261223"></script>
 </body>
 </html>
