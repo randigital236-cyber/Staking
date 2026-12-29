@@ -1,5 +1,16 @@
 // ============================================================
-// DIRECT-OFFER.JS — v6 (Christmas Offer 2026, settings from Firebase)
+// DIRECT-OFFER.JS — v7 (Happy New Year Offer 2027, settings from Firebase)
+// ------------------------------------------------------------
+// v7 changes (vs v6) — same database paths, same Firebase Rules:
+//   - "Minimum package" from Offer Settings (config.minPackage) is shown
+//     clearly: packages below it do not count (e.g. New Year: $100+ only).
+//   - Page refreshes the reward every 60 s while the offer is live, so a new
+//     $100+ direct package shows up almost at once (Refresh button = instant).
+//   - ONLY the Happy New Year 2027 offer is used. Its data is saved in its own
+//     place: direct_offer/new_year_2027/... (Christmas 2026 data is never read
+//     or shown). The general rule direct_offer/$offer covers it — no rule change.
+//   - Before 1 Jan 2027 the page shows the countdown to the start.
+//   - New Year look (fireworks, gold).
 // ------------------------------------------------------------
 // HOW TO RUN AN OFFER (owner) — NO code change, NO rules change:
 //   Open "Direct Offer Admin" → Offer Settings. Set name, % reward,
@@ -62,18 +73,19 @@ const db = getDatabase(app);
 const OFFER_ROOT = "direct_offer";
 // Built-in offer: shown when Firebase has no offer setting yet
 // (admin page not opened yet / rules not published). Admin settings win.
+const OFFER_ID = "new_year_2027";
 const DEFAULT_OFFER = {
-    id: "christmas_2026", name: "Christmas Offer 2026", title: "🎄 Christmas Offer",
-    percent: 10, minPackage: 0, minWithdraw: 1,
-    start: Date.parse("2026-12-15T00:00:00+05:30"),
-    end: Date.parse("2026-12-25T23:59:59.999+05:30"),
-    withdrawFrom: Date.parse("2026-12-26T00:00:00+05:30"),
+    id: OFFER_ID, name: "Happy New Year Offer 2027", title: "🎆 Happy New Year Offer",
+    percent: 15, minPackage: 100, minWithdraw: 1,
+    start: Date.parse("2027-01-01T00:00:00+05:30"),
+    end: Date.parse("2027-01-10T23:59:59.999+05:30"),
+    withdrawFrom: Date.parse("2027-01-11T00:00:00+05:30"),
     withdrawOpen: true,
-    showUntil: Date.parse("2027-01-31T23:59:59+05:30")   // built-in offer page disappears after this
+    showUntil: Date.parse("2027-02-28T23:59:59+05:30")   // built-in offer page disappears after this
 };
 
 const DOMAIN = "https://staking.rndrandigital.com";
-const AUTO_REFRESH_MS = 2 * 60 * 1000;      // while the offer is running
+const AUTO_REFRESH_MS = 60 * 1000;          // while the offer is running
 const FINAL_CACHE_MS = 30 * 60 * 1000;      // after it ended
 const BATCH = 10;
 
@@ -154,19 +166,7 @@ function withdrawOpenNow() {
 function builtInOffer() {
     return now() <= DEFAULT_OFFER.showUntil ? { ...DEFAULT_OFFER } : null;
 }
-async function loadActiveOffer() {
-    let id = null;
-    try {
-        id = (await get(ref(db, `${OFFER_ROOT}/active`))).val();
-    } catch (e) {
-        console.warn("Offer setting not readable (rules not published yet?):", e.message);
-        return builtInOffer();
-    }
-    if (id === null || id === undefined) return builtInOffer();          // never set up → built-in offer
-    if (typeof id !== "string" || id === "none" || !/^[a-z0-9_]{3,40}$/.test(id)) return null;   // admin turned it off
-    let cfg = null;
-    try { cfg = (await get(ref(db, `${OFFER_ROOT}/${id}/config`))).val(); } catch (_) { cfg = null; }
-    if (!cfg && id === DEFAULT_OFFER.id) return builtInOffer();
+function parseCfg(id, cfg) {
     if (!cfg || !(num(cfg.percent) > 0) || !(num(cfg.start) > 0) || !(num(cfg.end) > num(cfg.start))) return null;
     return {
         id, name: String(cfg.name || "Direct Offer"), title: String(cfg.title || cfg.name || "Direct Offer"),
@@ -174,6 +174,25 @@ async function loadActiveOffer() {
         start: num(cfg.start), end: num(cfg.end), withdrawFrom: num(cfg.withdrawFrom) || num(cfg.end) + 1,
         withdrawOpen: cfg.withdrawOpen !== false
     };
+}
+async function loadOfferById(id) {
+    let cfg = null;
+    try { cfg = (await get(ref(db, `${OFFER_ROOT}/${id}/config`))).val(); } catch (_) { cfg = null; }
+    return parseCfg(id, cfg);
+}
+// Only the New Year offer. Admin "Show on website" off → active = "none" → Coming Soon.
+async function loadActiveOffer() {
+    let id = null;
+    try { id = (await get(ref(db, `${OFFER_ROOT}/active`))).val(); } catch (_) { id = null; }
+    if (id === "none") return null;
+    const o = await loadOfferById(OFFER_ID).catch(() => null);
+    return o || builtInOffer();
+}
+
+const isNewYear = (o) => !!o && /new\s*year/i.test(`${o.name} ${o.title} ${o.id}`);
+
+function fireworksHtml() {
+    return `<div class="ny-sky" aria-hidden="true">${[1, 2, 3, 4, 5, 6].map((i) => `<i class="fw fw${i}"></i>`).join("")}${Array.from({ length: 18 }, (_, i) => `<b class="cf cf${i % 6}" style="left:${(i * 53) % 100}%;animation-delay:${(i * 0.37).toFixed(2)}s"></b>`).join("")}</div>`;
 }
 
 function campaignStatus() {
@@ -448,12 +467,18 @@ async function submitWithdrawal() {
 // ============================================================
 function buildOfferShell() {
     const link = `${DOMAIN}/register.html?ref=${encodeURIComponent(me.refCode)}`;
+    const ny = isNewYear(C);
+    const minTxt = C.minPackage > 0 ? `$${fmt(C.minPackage).replace(/\.00$/, "")}` : "";
+    $("offerRoot").classList.toggle("ny", ny);
     $("offerRoot").innerHTML = `
     <section class="of-hero card-glass">
+        ${ny ? fireworksHtml() : ""}
         <div class="of-hero-main">
             <span class="of-status" id="ofStatus"></span>
+            ${ny ? `<div class="ny-year"><span>Happy New Year</span><b>${new Date(END).getFullYear()}</b></div>` : ""}
             <h2>${esc(C.name)}</h2>
-            <p class="text-muted">Get <b>${C.percent}% extra</b> of every package your <b>direct referrals</b> buy between <b>${esc(fDate(START))}</b> and <b>${esc(fDate(END))}</b> (India time). Every package counts${C.minPackage > 0 ? ` from $${fmt(C.minPackage)}` : " — no minimum"}. Your normal referral commission stays the same. Withdrawal opens on <b>${esc(fDate(WFROM))}</b>.</p>
+            <p class="text-muted">Get <b>${C.percent}% extra instantly</b> on every package${minTxt ? ` of <b>${minTxt} or more</b>` : ""} that your <b>direct referrals</b> buy between <b>${esc(fDate(START))}</b> and <b>${esc(fDate(END))}</b> (India time). ${minTxt ? `Packages below ${minTxt} do not count.` : "Every package counts — no minimum."} Your normal referral commission stays the same. Withdrawal opens on <b>${esc(fDate(WFROM))}</b>.</p>
+            ${minTxt ? `<div class="ny-chips"><span><i class="bi bi-check2-circle"></i> ${minTxt}+ package</span><span><i class="bi bi-lightning-charge"></i> ${C.percent}% shown at once</span><span><i class="bi bi-person-check"></i> Direct referrals</span></div>` : ""}
             <div class="of-count" id="ofCount" aria-live="polite">
                 <div><b id="cdD">00</b><span>Days</span></div><div><b id="cdH">00</b><span>Hours</span></div>
                 <div><b id="cdM">00</b><span>Min</span></div><div><b id="cdS">00</b><span>Sec</span></div>
@@ -478,17 +503,18 @@ function buildOfferShell() {
     <section class="of-grid">
         <div class="of-col">
             <div class="card-glass">
-                <div class="section-head"><h2><i class="bi bi-gift"></i>${C.percent}% on every direct package</h2></div>
+                <div class="section-head"><h2><i class="bi bi-gift"></i>${C.percent}% on every direct package${minTxt ? ` of ${minTxt}+` : ""}</h2></div>
                 <div class="of-tiers">
                     <div class="of-tier head"><span>Direct referral buys</span><span>You get</span><span></span></div>
-                    ${[10, 50, 100, 500, 1000].filter((a) => a >= num(C.minPackage)).map((a) => `<div class="of-tier"><span>$${a.toLocaleString("en-US")} package</span><b>$${fmt(a * C.percent / 100)}</b><span></span></div>`).join("")}
+                    ${(C.minPackage > 0 ? [1, 1.5, 2.5, 5, 10].map((k) => Math.round(C.minPackage * k)) : [10, 50, 100, 500, 1000]).map((a) => `<div class="of-tier"><span>$${a.toLocaleString("en-US")} package</span><b>$${fmt(a * C.percent / 100)}</b><span></span></div>`).join("")}
+                    ${minTxt ? `<div class="of-tier no"><span>Below ${minTxt}</span><b>Not eligible</b><span></span></div>` : ""}
                     <div class="of-tier"><span><b>Your direct business in the offer</b></span><b id="ofBusiness">$0.00</b><span id="ofBusinessNote"></span></div>
                 </div>
             </div>
             <div class="card-glass">
                 <div class="section-head"><h2><i class="bi bi-link-45deg"></i>Your referral link</h2></div>
                 <div class="of-link"><code>${esc(link)}</code><button type="button" class="copy-btn" id="ofCopyLink"><i class="bi bi-clipboard"></i> Copy</button></div>
-                <p class="form-hint">Only <b>direct</b> referrals count. Refunded or cancelled packages do not count.</p>
+                <p class="form-hint">Only <b>direct</b> referrals count${minTxt ? `, packages of ${minTxt} or more` : ""}. Refunded or cancelled packages do not count.</p>
             </div>
             <div class="card-glass">
                 <div class="section-head"><h2><i class="bi bi-list-check"></i>Eligible purchases</h2></div>
@@ -518,6 +544,7 @@ function buildOfferShell() {
             </div>
         </div>
     </section>`;
+
 
     $("offerRefreshBtn").addEventListener("click", () => refreshRewards(true));
     $("ofCopyLink").addEventListener("click", () => copyText(link, "Referral link"));
@@ -618,26 +645,7 @@ async function renderComingSoon() {
         <h2>Offer Coming Soon</h2>
         <p class="text-muted">Thank you for being part of the RND Staking community. Our next offer is being prepared — stay connected for updates.</p>
         <div class="soon-actions"><a href="dashboard.html" class="btn-primary-custom"><i class="bi bi-grid-1x2"></i> Go to Dashboard</a><a href="referrals.html" class="btn-outline-custom"><i class="bi bi-people"></i> My Referrals</a></div>
-    </section>
-    <section class="card-glass" id="pastBox" hidden>
-        <div class="section-head"><h2><i class="bi bi-clock-history"></i>My past offer withdrawals</h2></div>
-        <div id="pastHistory"></div>
     </section>`;
-    try {
-        const list = Object.entries((await get(ref(db, `${OFFER_ROOT}/list`)).catch(() => null))?.val() || {})
-            .filter(([id]) => /^[a-z0-9_]{3,40}$/.test(id)).slice(-12);
-        const snaps = await Promise.all(list.map(([id]) => get(ref(db, `${OFFER_ROOT}/${id}/user_withdrawals/${uid}`)).catch(() => null)));
-        const all = [];
-        snaps.forEach((s, i) => {
-            const v = (s && s.val()) || {};
-            Object.entries(v).forEach(([id, w]) => all.push({ id, campaignName: String(list[i][1] || ""), ...(w || {}) }));
-        });
-        if (all.length) {
-            all.sort((a, b) => num(b.requestedAt) - num(a.requestedAt));
-            $("pastHistory").innerHTML = historyHtml(all);
-            $("pastBox").hidden = false;
-        }
-    } catch (e) { console.warn("History load skipped:", e); }
 }
 
 // ============================================================
@@ -665,7 +673,7 @@ onAuthStateChanged(auth, async (user) => {
         const h = document.querySelector(".topbar-title h1");
         if (h) h.textContent = C.title;
         const sub = document.querySelector(".topbar-title .topbar-sub");
-        if (sub) sub.textContent = `${C.percent}% extra on every direct package • ${fDate(START)} – ${fDate(END)}`;
+        if (sub) sub.textContent = `${C.percent}% extra on every direct package${C.minPackage > 0 ? ` of $${fmt(C.minPackage).replace(/\.00$/, "")}+` : ""} • ${fDate(START)} – ${fDate(END)}`;
         document.title = `${C.name} - RND Staking`;
 
         lastStatus = campaignStatus();
