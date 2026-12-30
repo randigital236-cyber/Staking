@@ -185,6 +185,7 @@
     <div class="verify-details" id="verifyDetails"></div>
     <label class="form-label" for="verifyPassword" style="margin-top:14px">Security PIN (8 digits)</label>
     <div class="pwd-wrap"><input type="password" id="verifyPassword" class="form-control-custom" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" placeholder="Enter your 8-digit PIN" oninput="this.value=this.value.replace(/\D/g,'').slice(0,8)" style="letter-spacing:4px"><button type="button" class="password-eye" onclick="togglePassword('verifyPassword', this)" aria-label="Show password"><i class="bi bi-eye"></i></button></div>
+    <div id="verifyOtp"></div>
     <div class="modal-error" id="verifyError" role="alert"></div>
     <div class="text-right"><button type="button" class="link-btn" id="forgotPasswordBtn"><i class="bi bi-question-circle"></i> Forgot PIN?</button></div>
     <div class="tf-actions"><button type="button" class="btn-outline-custom" id="verifyCancelBtn">Cancel</button><button type="button" class="btn-primary-custom" id="verifyBtn"><i class="bi bi-shield-check me-2"></i>Verify &amp; Send</button></div>
@@ -214,7 +215,7 @@
 <script>
   document.querySelectorAll('.js-year').forEach(function (el) { el.textContent = String(new Date().getFullYear()); });
 </script>
-<script type="module" src="transfer.js?v=20261223"></script>
+<script type="module" src="transfer.js?v=20261230"></script>
   <script src="pin-alive.js?v=20261223"></script>
 </body>
 </html>
