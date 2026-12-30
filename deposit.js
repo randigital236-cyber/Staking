@@ -554,7 +554,7 @@ function renderDepositUI(depositWallet) {
         <div class="section-head"><h2><i class="bi bi-signpost-split"></i>How to deposit (safe)</h2></div>
         <div class="dp-steps">
           <div class="dp-step"><b><span>1</span>Start deposit</b>Enter the wallet you will send from and the amount, then press <b style="display:inline;color:inherit">Start Deposit</b>. (First time per wallet only.)</div>
-          <div class="dp-step"><b><span>2</span>Wait 1 minute</b>A 60-second timer runs. This protects your deposit from being claimed by anyone else.</div>
+          <div class="dp-step"><b><span>2</span>Wait 15 seconds</b>A short 15-second timer runs. Then you have 6 hours to send — no hurry.</div>
           <div class="dp-step"><b><span>3</span>Send USDT</b>Send exactly that amount of USDT (BEP20) from that wallet to the address above.</div>
           <div class="dp-step"><b><span>4</span>Verify</b>Paste the transaction hash (0x…) and press Verify.</div>
         </div>
@@ -661,7 +661,7 @@ function writePending(uid, list) { try { localStorage.setItem(pendingKey(uid), J
 function addPending(uid, txHash, amount, intentId) { writePending(uid, readPending(uid).filter((p) => p.txHash !== txHash).concat([{ txHash, amount: num(amount), at: Date.now(), intentId: intentId || null }])); }
 
 // ---- v6: deposit request (intent) ----
-const LEAD_MS = 60 * 1000;
+const LEAD_MS = 15 * 1000;
 const INTENT_TTL = 6 * 60 * 60 * 1000;
 const intentKey = (uid) => `rnd_dep_intent_${uid}`;
 const fromKey = (uid) => `rnd_dep_from_${uid}`;
@@ -699,7 +699,7 @@ function renderIntent(uid) {
               <div><span>From your wallet</span><code>${escapeHTML(it.from)}</code></div>
               <div><span>To deposit address</span><code>${escapeHTML(DEPOSIT_WALLET_ADDRESS)}</code></div>
             </div>
-            <small>${ready ? 'After sending, paste the transaction hash below and press Verify. This request is valid for 6 hours.' : 'Do not send yet. If you send before the timer ends, your deposit will be checked by the admin first.'}</small>
+            <small>${ready ? 'Take your time: this request is valid for 6 hours. After sending, paste the transaction hash below and press Verify.' : 'Do not send yet — only 15 seconds. After that you have 6 hours to send.'}</small>
           </div>`;
         $('intentCancel')?.addEventListener('click', () => { writeIntent(uid, null); renderIntent(uid); syncVerifyAmount(uid); });
         if (ready && intentTimer) { clearInterval(intentTimer); intentTimer = null; }
@@ -743,7 +743,7 @@ function attachIntentHandler(user) {
             try { localStorage.setItem(fromKey(user.uid), r.from); } catch (_) { /* ignore */ }
             const inp = $('depositAmount'); if (inp) inp.value = String(r.amount);
             renderIntent(user.uid);
-            showToast(r.waitMs > 0 ? 'Deposit request saved. Please wait 1 minute, then send.' : 'Deposit request ready. You can send now.', 'success', 6000);
+            showToast(r.waitMs > 0 ? 'Deposit request saved. Wait 15 seconds, then send (you have 6 hours).' : 'Deposit request ready. You can send now.', 'success', 6000);
             if (r.sharedWallet) showToast('This wallet is also used by another account, so the admin will check this deposit.', 'info', 8000);
         } catch (err) {
             console.error('depositIntent failed:', err);
