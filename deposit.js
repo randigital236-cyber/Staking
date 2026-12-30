@@ -1,6 +1,14 @@
 // ============================================================
-// RND STAKING - DEPOSIT PAGE (v5, 2026 redesign)
+// RND STAKING - DEPOSIT PAGE (v6, 30 Dec 2026 — deposit theft fix)
 // ============================================================
+// v6: STEP 1 "Start deposit" — the user enters the wallet he will send from
+//     and the amount. The server saves this request (depositIntent).
+//     STEP 2 wait 1 minute, send USDT. STEP 3 paste the TxHash → depositVerify.
+//     A deposit is added automatically only if it came from that wallet with
+//     that amount after the request. Anything else (no request, exchange
+//     wallet, big amount …) is NOT lost: it goes to the admin review list
+//     and is added after approval. "Under review" deposits are shown here.
+// ------------------------------------------------------------
 // v5 (8 Dec 2026): CLOUD FUNCTIONS
 // - The deposit is now verified AND credited by the SERVER
 //   (function depositVerify): BSC check, exact blockchain amount,
@@ -543,17 +551,44 @@ function renderDepositUI(depositWallet) {
       </section>
 
       <section class="section">
-        <div class="section-head"><h2><i class="bi bi-signpost-split"></i>How to deposit</h2></div>
+        <div class="section-head"><h2><i class="bi bi-signpost-split"></i>How to deposit (safe)</h2></div>
         <div class="dp-steps">
-          <div class="dp-step"><b><span>1</span>Copy address</b>Copy the deposit address above or scan the QR code.</div>
-          <div class="dp-step"><b><span>2</span>Send USDT</b>From your wallet, send USDT on <b style="display:inline;color:inherit">BEP20</b> only.</div>
-          <div class="dp-step"><b><span>3</span>Copy TXID</b>Copy the transaction hash (starts with 0x).</div>
-          <div class="dp-step"><b><span>4</span>Verify below</b>Enter the exact amount and TXID, then press Verify.</div>
+          <div class="dp-step"><b><span>1</span>Start deposit</b>Enter the wallet you will send from and the amount, then press <b style="display:inline;color:inherit">Start Deposit</b>. (First time per wallet only.)</div>
+          <div class="dp-step"><b><span>2</span>Wait 1 minute</b>A 60-second timer runs. This protects your deposit from being claimed by anyone else.</div>
+          <div class="dp-step"><b><span>3</span>Send USDT</b>Send exactly that amount of USDT (BEP20) from that wallet to the address above.</div>
+          <div class="dp-step"><b><span>4</span>Verify</b>Paste the transaction hash (0x…) and press Verify.</div>
         </div>
       </section>
 
+      <section class="section card-glass" id="intentSection">
+        <div class="section-head"><h2><i class="bi bi-1-circle"></i>Start Deposit</h2></div>
+        <div class="info-alert">
+          <i class="bi bi-shield-lock"></i>
+          <div>For your safety, tell us <strong>before sending</strong> which wallet you will send from and how much. Your deposit is then added automatically within a minute. <strong>Only needed the first time</strong> for a new wallet — after your first deposit, deposits from the same wallet are added automatically: just send and verify.</div>
+        </div>
+        <form id="intentForm" novalidate>
+          <div class="verify-grid">
+            <div>
+              <label class="form-label" for="intentAmount">Amount you will send (USDT) <span class="required">*</span></label>
+              <input type="number" id="intentAmount" class="form-control-custom" placeholder="e.g. 10" min="0.5" step="any" inputmode="decimal" autocomplete="off" required>
+              <span class="form-hint">Send exactly this amount</span>
+            </div>
+            <div>
+              <label class="form-label" for="intentFrom">Your sending wallet address (BEP20) <span class="required">*</span></label>
+              <input type="text" id="intentFrom" class="form-control-custom mono" placeholder="0x... (the wallet you send FROM)" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="42" required>
+              <span class="form-hint">Trust Wallet / MetaMask address you send from. Sending from an exchange? It will be checked by the admin.</span>
+            </div>
+            <div>
+              <button type="submit" class="btn-primary-custom" id="intentBtn"><i class="bi bi-play-circle"></i><span>Start Deposit</span></button>
+              <span class="form-hint">&nbsp;</span>
+            </div>
+          </div>
+        </form>
+        <div id="intentBox" class="intent-box" hidden></div>
+      </section>
+
       <section class="section card-glass">
-        <div class="section-head"><h2><i class="bi bi-shield-check"></i>Verify Deposit (Blockchain)</h2></div>
+        <div class="section-head"><h2><i class="bi bi-2-circle"></i>Verify Deposit (Blockchain)</h2></div>
         <div class="info-alert">
           <i class="bi bi-info-circle"></i>
           <div>Your transaction is checked directly on the BSC blockchain. Minimum confirmations required: <strong>${minConfirmations}</strong>. Each TXID can be used only once.</div>
@@ -564,7 +599,7 @@ function renderDepositUI(depositWallet) {
             <div>
               <label class="form-label" for="depositAmount">Amount You Sent (USDT) <span class="required">*</span></label>
               <input type="number" id="depositAmount" class="form-control-custom" placeholder="e.g. 5.012" min="0.000001" step="any" inputmode="decimal" autocomplete="off" required>
-              <span class="form-hint">Exact amount you sent (decimals OK)</span>
+              <span class="form-hint" id="depositAmountHint">Exact amount you sent (decimals OK)</span>
             </div>
             <div>
               <label class="form-label" for="txHash">Transaction Hash (TXID) <span class="required">*</span></label>
@@ -580,6 +615,11 @@ function renderDepositUI(depositWallet) {
 
         <div id="verificationStatus" class="verification-status" aria-live="polite"></div>
         <div id="pendingVerifications" class="mt-3"></div>
+      </section>
+
+      <section class="section card-glass" id="reviewSection" hidden>
+        <div class="section-head"><h2><i class="bi bi-hourglass-split"></i>Under Admin Review</h2></div>
+        <div id="reviewList"></div>
       </section>
 
       <section class="section card-glass">
@@ -618,17 +658,131 @@ function readPending(uid) {
     } catch (_) { return []; }
 }
 function writePending(uid, list) { try { localStorage.setItem(pendingKey(uid), JSON.stringify(list.slice(-10))); } catch (_) { /* ignore */ } }
-function addPending(uid, txHash, amount) { writePending(uid, readPending(uid).filter((p) => p.txHash !== txHash).concat([{ txHash, amount: num(amount), at: Date.now() }])); }
+function addPending(uid, txHash, amount, intentId) { writePending(uid, readPending(uid).filter((p) => p.txHash !== txHash).concat([{ txHash, amount: num(amount), at: Date.now(), intentId: intentId || null }])); }
+
+// ---- v6: deposit request (intent) ----
+const LEAD_MS = 60 * 1000;
+const INTENT_TTL = 6 * 60 * 60 * 1000;
+const intentKey = (uid) => `rnd_dep_intent_${uid}`;
+const fromKey = (uid) => `rnd_dep_from_${uid}`;
+let intentTimer = null;
+function readIntent(uid) {
+    try {
+        const it = JSON.parse(localStorage.getItem(intentKey(uid)) || 'null');
+        return it && it.intentId && Date.now() - num(it.createdAt) < INTENT_TTL ? it : null;
+    } catch (_) { return null; }
+}
+function writeIntent(uid, it) { try { if (it) localStorage.setItem(intentKey(uid), JSON.stringify(it)); else localStorage.removeItem(intentKey(uid)); } catch (_) { /* ignore */ } }
+const shortAddr = (a) => a ? `${a.slice(0, 8)}…${a.slice(-6)}` : '';
+
+function renderIntent(uid) {
+    const box = $('intentBox');
+    if (!box) return;
+    if (intentTimer) { clearInterval(intentTimer); intentTimer = null; }
+    const it = readIntent(uid);
+    if (!it) { box.hidden = true; box.innerHTML = ''; return; }
+    const paint = () => {
+        const left = Math.max(0, LEAD_MS - (Date.now() - num(it.createdAt)));
+        const ready = left <= 0;
+        box.hidden = false;
+        box.className = 'intent-box ' + (ready ? 'ready' : 'wait');
+        box.innerHTML = `
+          <div class="ib-head">
+            <span class="ib-badge">${ready ? '<i class="bi bi-send-check"></i> Send now' : '<i class="bi bi-stopwatch"></i> Please wait'}</span>
+            <button type="button" class="ib-cancel" id="intentCancel"><i class="bi bi-x-lg"></i> Cancel request</button>
+          </div>
+          <div class="ib-main">
+            ${ready
+                ? `<b>Now send exactly <span class="ib-amt">${escapeHTML(String(it.amount))} USDT</span> (BEP20)</b>`
+                : `<b>Wait <span class="ib-amt" id="ibLeft">${Math.ceil(left / 1000)}s</span> before sending</b>`}
+            <div class="ib-rows">
+              <div><span>From your wallet</span><code>${escapeHTML(it.from)}</code></div>
+              <div><span>To deposit address</span><code>${escapeHTML(DEPOSIT_WALLET_ADDRESS)}</code></div>
+            </div>
+            <small>${ready ? 'After sending, paste the transaction hash below and press Verify. This request is valid for 6 hours.' : 'Do not send yet. If you send before the timer ends, your deposit will be checked by the admin first.'}</small>
+          </div>`;
+        $('intentCancel')?.addEventListener('click', () => { writeIntent(uid, null); renderIntent(uid); syncVerifyAmount(uid); });
+        if (ready && intentTimer) { clearInterval(intentTimer); intentTimer = null; }
+    };
+    paint();
+    if (Date.now() - num(it.createdAt) < LEAD_MS) intentTimer = setInterval(paint, 1000);
+    syncVerifyAmount(uid);
+}
+function syncVerifyAmount(uid) {
+    const it = readIntent(uid);
+    const inp = $('depositAmount'), hint = $('depositAmountHint');
+    if (!inp) return;
+    if (it) {
+        if (!inp.value) inp.value = String(it.amount);
+        if (hint) hint.textContent = `From your deposit request (${shortAddr(it.from)})`;
+    } else if (hint) hint.textContent = 'Exact amount you sent (decimals OK)';
+}
+
+function attachIntentHandler(user) {
+    const form = $('intentForm');
+    if (!form || form.dataset.handlerAttached === 'true') return;
+    form.dataset.handlerAttached = 'true';
+    try { const f = localStorage.getItem(fromKey(user.uid)); if (f && $('intentFrom')) $('intentFrom').value = f; } catch (_) { /* ignore */ }
+    $('intentFrom')?.addEventListener('input', function () { const c = this.value.replace(/\s+/g, ''); if (c !== this.value) this.value = c; });
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const btn = $('intentBtn');
+        if (btn.disabled) return;
+        const amount = Number($('intentAmount').value);
+        const from = String($('intentFrom').value || '').trim();
+        if (!Number.isFinite(amount) || amount < 0.5) { showToast('Enter the amount you will send (minimum 0.5 USDT).', 'error'); $('intentAmount').focus(); return; }
+        if (!/^0x[a-fA-F0-9]{40}$/.test(from)) { showToast('Enter your sending wallet address (0x + 40 characters).', 'error'); $('intentFrom').focus(); return; }
+        if (from.toLowerCase() === DEPOSIT_WALLET_ADDRESS.toLowerCase()) { showToast('Enter YOUR wallet address, not the deposit address.', 'error'); return; }
+        btn.disabled = true;
+        const html = btn.innerHTML;
+        btn.innerHTML = '<span class="spinner-border spinner-border-sm" role="status"></span> Saving...';
+        try {
+            const r = (await httpsCallable(fns, 'depositIntent', { timeout: 30000 })({ from, amount })).data || {};
+            if (!r.ok) { showToast(r.error || 'Could not start the deposit. Please try again.', 'error', 7000); return; }
+            writeIntent(user.uid, { intentId: r.intentId, from: r.from, amount: r.amount, createdAt: Date.now() - (LEAD_MS - num(r.waitMs)) });
+            try { localStorage.setItem(fromKey(user.uid), r.from); } catch (_) { /* ignore */ }
+            const inp = $('depositAmount'); if (inp) inp.value = String(r.amount);
+            renderIntent(user.uid);
+            showToast(r.waitMs > 0 ? 'Deposit request saved. Please wait 1 minute, then send.' : 'Deposit request ready. You can send now.', 'success', 6000);
+            if (r.sharedWallet) showToast('This wallet is also used by another account, so the admin will check this deposit.', 'info', 8000);
+        } catch (err) {
+            console.error('depositIntent failed:', err);
+            showToast('Network error. Please try again.', 'error');
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = html;
+        }
+    });
+    renderIntent(user.uid);
+}
+
+async function loadReviews(userId) {
+    const sec = $('reviewSection'), list = $('reviewList');
+    if (!sec || !list) return;
+    try {
+        const v = (await get(ref(db, `users/${userId}/depositReviewHashes`))).val() || {};
+        const rows = Object.entries(v).filter(([h]) => /^0x[a-f0-9]{64}$/.test(h)).sort((a, b) => num(b[1] && b[1].at) - num(a[1] && a[1].at)).slice(0, 10);
+        if (!rows.length) { sec.hidden = true; return; }
+        list.innerHTML = rows.map(([h, x]) => `
+          <div class="deposit-item">
+            <div><div class="amount">${escapeHTML(num(x && x.amount).toFixed(4))} USDT</div><div class="date">${escapeHTML(formatDateTime(x && x.at))}</div></div>
+            <div style="text-align:right"><span class="status-review"><i class="bi bi-hourglass-split"></i>Under review</span>
+              <div class="badges"><span class="badge-mini badge-hash"><a href="https://bscscan.com/tx/${escapeHTML(h)}" target="_blank" rel="noopener">${escapeHTML(h.substring(0, 10) + '…' + h.slice(-6))}</a></span></div></div>
+          </div>`).join('') + '<p class="form-hint" style="margin-top:8px">The admin checks these deposits and adds them to your Deposit Wallet after approval. You do not need to submit them again.</p>';
+        sec.hidden = false;
+    } catch (e) { console.warn('Reviews not loaded:', e); }
+}
 function removePending(uid, txHash) { writePending(uid, readPending(uid).filter((p) => p.txHash !== txHash)); }
 
-async function realCompleteDeposit(userId, txHash, amount, onPending, onSuccess, onError) {
+async function realCompleteDeposit(userId, txHash, amount, onPending, onSuccess, onError, intentId) {
     const call = httpsCallable(fns, 'depositVerify', { timeout: 70000 });
     const startedAt = Date.now();
-    addPending(userId, txHash, amount);
+    const iid = intentId || (readIntent(userId) || {}).intentId || null;
+    addPending(userId, txHash, amount, iid);
     while (true) {
         let r;
         try {
-            r = (await call({ txHash, amount: num(amount) })).data || {};
+            r = (await call({ txHash, amount: num(amount), intentId: iid })).data || {};
         } catch (err) {
             console.error('depositVerify call failed:', err);
             if (Date.now() - startedAt < MAX_WAIT_MS && /unavailable|deadline|internal|network/i.test(String(err.code || err.message))) {
@@ -643,6 +797,7 @@ async function realCompleteDeposit(userId, txHash, amount, onPending, onSuccess,
             return { success: true, amount: r.amountCredited };
         }
         if (r.alreadyCredited) { removePending(userId, txHash); return { alreadyCredited: true }; }
+        if (r.review) { removePending(userId, txHash); loadReviews(userId); return { review: true, amount: num(r.amount), message: r.error }; }
         if (r.pending || r.retryable) {
             if (r.pending && onPending) onPending(r.confirmations, null, 'pending');
             if (Date.now() - startedAt >= MAX_WAIT_MS) return { pending: true };
@@ -659,7 +814,7 @@ async function realCompleteDeposit(userId, txHash, amount, onPending, onSuccess,
 // ============================================================
 async function resumePendingVerifications(userId) {
     try {
-        const pendingTxs = readPending(userId).map((p) => ({ txHash: p.txHash, lockData: { amount: p.amount } }));
+        const pendingTxs = readPending(userId).map((p) => ({ txHash: p.txHash, lockData: { amount: p.amount }, intentId: p.intentId || null }));
         const container = $('pendingVerifications');
         if (!pendingTxs || pendingTxs.length === 0) {
             if (container) container.innerHTML = '';
@@ -705,8 +860,14 @@ async function resumePendingVerifications(userId) {
                     const analysis = analyzeError(errMsg, (pending.lockData && pending.lockData.amount) || 0, chainAmt);
                     updateVerificationStatus(analysis.type === 'warning' ? 'error' : analysis.type, analysis.statusHTML);
                     showToast(analysis.message, analysis.type === 'warning' ? 'warning' : 'error', 8000);
-                }
+                },
+                pending.intentId
             ).then((res) => {
+                if (res && res.review) {
+                    updateVerificationStatus('info', `<i class="bi bi-hourglass-split me-2"></i><strong>Deposit under admin review</strong><br><small>${escapeHTML(res.message || '')}</small>`);
+                    if (container) container.innerHTML = '';
+                    return res;
+                }
                 if (res && !res.success && res.error) {
                     const analysis = analyzeError(res.error, (pending.lockData && pending.lockData.amount) || 0, res.blockchainAmount);
                     updateVerificationStatus(analysis.type === 'warning' ? 'error' : analysis.type, analysis.statusHTML);
@@ -876,6 +1037,8 @@ function attachFormHandler(user) {
                          <br><small>New Balance: <strong>$${num(newBalance).toFixed(2)} USDT</strong></small>
                          <br><small>Verified on BSC Block: <strong>${escapeHTML(blockNumber || 'confirmed')}</strong></small>`);
                     showToast(`Deposit successful! $${finalAmount.toFixed(4)} USDT added to your Deposit Wallet.`, 'success', 6000);
+                    writeIntent(user.uid, null);
+                    renderIntent(user.uid);
                     updateBalance(newBalance);
                     amountInput.value = '';
                     txHashInput.value = '';
@@ -897,6 +1060,13 @@ function attachFormHandler(user) {
                     const analysis = analyzeError(result.error, amount, result.blockchainAmount);
                     updateVerificationStatus(analysis.type === 'warning' ? 'error' : analysis.type, analysis.statusHTML);
                     showToast(analysis.message, analysis.type, 8000);
+                } else if (result.review) {
+                    updateVerificationStatus('info',
+                        `<i class="bi bi-hourglass-split me-2"></i><strong>Deposit found — under admin review</strong>
+                         <br><small>${escapeHTML(result.message || 'It will be added to your Deposit Wallet after approval.')}</small>`);
+                    showToast('Your deposit is being checked by the admin. It will be added after approval.', 'info', 8000);
+                    amountInput.value = '';
+                    txHashInput.value = '';
                 } else if (result.alreadyCredited) {
                     updateVerificationStatus('success',
                         `<i class="bi bi-check-circle-fill me-2"></i><strong>Already Credited</strong>
@@ -989,6 +1159,8 @@ onAuthStateChanged(auth, async (user) => {
 
         renderDepositUI(num(depositWallet));
         attachFormHandler(user);
+        attachIntentHandler(user);
+        loadReviews(user.uid);
         listenToBalance(user.uid);
         loadRecentDeposits(user.uid);
         resumePendingVerifications(user.uid);
