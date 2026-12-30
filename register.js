@@ -1,5 +1,15 @@
 // ============================================================
-// RND STAKING - REGISTER.JS (v6.1, 22 Dec 2026)
+// RND STAKING - REGISTER.JS (v7, 30 Dec 2026)
+//
+// v7: a REAL e-mail is needed to create an account (stops bot sign-ups).
+//     The member presses "Send code", a 6-digit code comes to the e-mail
+//     (server function signupCodeSend), and the code is typed in.
+//     After the login is created the server checks the code
+//     (signupVerify) and marks the e-mail verified; Firebase Rules v39
+//     allow a new member record only for a verified e-mail.
+//     Wrong / missing code → the new login is removed again (same
+//     rollback as before). Nothing else changed (same fields, same
+//     team counters, same referral checks).
 //
 // v6.1: if the admin's level setting is missing or bad, the new member is
 //       counted on 10 levels (same default as the server v3.9:
@@ -39,6 +49,7 @@
 import { initializeApp } from "firebase/app";
 import { getAuth, createUserWithEmailAndPassword, updateProfile, deleteUser } from "firebase/auth";
 import { getDatabase, ref, get, update, query, orderByChild, equalTo, limitToFirst, increment } from "firebase/database";
+import { getFunctions, httpsCallable } from "firebase/functions";
 
 const firebaseConfig = {
   apiKey: "AIzaSyAz-TLmOhiy-_vHHmIjW8gyIOqTR_PT9o0",
@@ -54,6 +65,9 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
+const fns = getFunctions(app, 'asia-southeast1');
+const signupCodeSendFn = httpsCallable(fns, 'signupCodeSend');
+const signupVerifyFn = httpsCallable(fns, 'signupVerify');
 
 const DEFAULT_LEVELS = 5;      // old fixed depth (kept as the minimum)
 const HARD_MAX_LEVELS = 10;    // admin panel allows up to 10 levels
@@ -386,6 +400,94 @@ async function buildUplineChain(firstUid, newUid, maxLevels = DEFAULT_LEVELS) {
 }
 
 // ============================================================
+// v7: E-MAIL CODE (Send code button)
+// ============================================================
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const otpInput = $('regOtp');
+const sendCodeBtn = $('sendCodeBtn');
+const otpHint = $('otpHint');
+const OTP_HINT_IDLE = 'Enter your email, press "Send code" and type the code from your inbox (check Spam too).';
+let codeSentTo = '';      // e-mail the last code was sent to
+let cooldownTimer = null;
+let sendingCode = false;
+
+function setOtpHint(text, kind) {
+    if (!otpHint) return;
+    otpHint.textContent = text;
+    otpHint.classList.toggle('ok', kind === 'ok');
+    otpHint.classList.toggle('err', kind === 'err');
+}
+function startCooldown(sec) {
+    clearInterval(cooldownTimer);
+    let left = Math.max(1, Math.round(sec || 60));
+    if (!sendCodeBtn) return;
+    sendCodeBtn.disabled = true;
+    sendCodeBtn.textContent = `Resend ${left}s`;
+    cooldownTimer = setInterval(() => {
+        left -= 1;
+        if (left <= 0) {
+            clearInterval(cooldownTimer);
+            sendCodeBtn.disabled = false;
+            sendCodeBtn.textContent = 'Resend code';
+        } else {
+            sendCodeBtn.textContent = `Resend ${left}s`;
+        }
+    }, 1000);
+}
+function resetCodeState() {
+    codeSentTo = '';
+    clearInterval(cooldownTimer);
+    if (sendCodeBtn) { sendCodeBtn.disabled = false; sendCodeBtn.textContent = 'Send code'; }
+    if (otpInput) otpInput.value = '';
+    setOtpHint(OTP_HINT_IDLE);
+}
+
+otpInput?.addEventListener('input', () => {
+    const v = otpInput.value.replace(/\D/g, '').slice(0, 6);
+    if (otpInput.value !== v) otpInput.value = v;
+});
+// Changing the e-mail after a code was sent → a new code is needed
+$('regEmail')?.addEventListener('input', () => {
+    const now = ($('regEmail').value || '').trim().toLowerCase();
+    if (codeSentTo && now !== codeSentTo) resetCodeState();
+});
+
+sendCodeBtn?.addEventListener('click', async () => {
+    if (sendingCode) return;
+    const email = ($('regEmail')?.value || '').trim().toLowerCase();
+    if (!email || !EMAIL_RE.test(email)) {
+        setOtpHint('Please enter a valid email address first.', 'err');
+        return fail('Please enter a valid email address.', 'regEmail');
+    }
+    sendingCode = true;
+    sendCodeBtn.disabled = true;
+    sendCodeBtn.textContent = 'Sending…';
+    try {
+        const res = await signupCodeSendFn({ email });
+        const d = (res && res.data) || {};
+        if (d.ok) {
+            codeSentTo = email;
+            setOtpHint(`Code sent to ${d.sentTo || email}. It is valid for ${d.validMin || 10} minutes. Check Spam if you don't see it.`, 'ok');
+            showToast('Code sent to your email.', 'success');
+            startCooldown(d.resendSec || 60);
+            otpInput?.focus();
+        } else {
+            setOtpHint(d.error || 'Could not send the code. Please try again.', 'err');
+            if (d.waitSec) startCooldown(d.waitSec);
+            else { sendCodeBtn.disabled = false; sendCodeBtn.textContent = codeSentTo ? 'Resend code' : 'Send code'; }
+            if (d.exists) showToast(d.error, 'error');
+        }
+    } catch (err) {
+        console.error('signupCodeSend error:', err);
+        setOtpHint('Could not send the code right now. Please check your internet and try again.', 'err');
+        sendCodeBtn.disabled = false;
+        sendCodeBtn.textContent = codeSentTo ? 'Resend code' : 'Send code';
+    } finally {
+        sendingCode = false;
+    }
+});
+
+// ============================================================
 // REGISTRATION SUBMIT
 // ============================================================
 let isSubmitting = false;
@@ -427,6 +529,17 @@ $('registerForm')?.addEventListener('submit', async (e) => {
         renderConfirmState();
         return fail('Passwords do not match.', 'regConfirmPassword');
     }
+    // v7: e-mail code
+    const otpCode = (otpInput?.value || '').trim();
+    if (!codeSentTo) {
+        setOtpHint('Please press "Send code" and enter the code from your email.', 'err');
+        return fail('Please verify your email: press "Send code" first.', 'regOtp');
+    }
+    if (codeSentTo !== email) {
+        resetCodeState();
+        return fail('The email was changed. Please press "Send code" again.', 'regOtp');
+    }
+    if (!/^\d{6}$/.test(otpCode)) return fail('Please enter the 6-digit code from your email.', 'regOtp');
 
     // ---------- REGISTRATION PROCESS ----------
     isSubmitting = true;
@@ -450,6 +563,17 @@ $('registerForm')?.addEventListener('submit', async (e) => {
         } catch (profileErr) {
             console.warn('updateProfile failed (non-fatal):', profileErr);
         }
+
+        // 1b. v7: server checks the e-mail code and marks the e-mail verified
+        const vr = await signupVerifyFn({ code: otpCode });
+        const vd = (vr && vr.data) || {};
+        if (!vd.ok) {
+            const e2 = appError('app/otp', vd.error || 'Wrong email code.');
+            e2.needOtp = !!vd.needOtp;
+            throw e2;
+        }
+        // fresh login token that carries "email verified" (needed by the rules)
+        await cred.user.getIdToken(true);
 
         // 2. Resolve referrer and upline (small reads only)
         const teamDepth = await readTeamDepth();   // 5–10, from the admin panel
@@ -536,7 +660,15 @@ $('registerForm')?.addEventListener('submit', async (e) => {
             }
         });
 
-        await update(ref(db), updates);
+        try {
+            await update(ref(db), updates);
+        } catch (wErr) {
+            // the database may still use the old token for a moment → once more
+            if (!/permission/i.test(String(wErr && (wErr.code || wErr.message)))) throw wErr;
+            await cred.user.getIdToken(true);
+            await new Promise((r) => setTimeout(r, 1500));
+            await update(ref(db), updates);
+        }
         console.log(`✅ Registered. Upline levels updated: ${chain.length}`);
         // v6: tell the admin panel (live) — never blocks registration
         try { await update(ref(db), { [`adminFeed/${Date.now()}_${uid.slice(0, 8)}`]: { uid, type: 'register', at: Date.now() } }); } catch (_) {}
@@ -577,6 +709,18 @@ $('registerForm')?.addEventListener('submit', async (e) => {
             msg = 'Too many attempts. Please wait a few minutes and try again.';
         } else if (err.code === 'auth/network-request-failed') {
             msg = 'Network problem. Please check your internet and try again.';
+        } else if (err.code === 'app/otp') {
+            msg = err.message;
+            focusId = 'regOtp';
+            setOtpHint(err.message, 'err');
+            if (err.needOtp) {
+                codeSentTo = '';
+                if (otpInput) otpInput.value = '';
+                clearInterval(cooldownTimer);
+                if (sendCodeBtn) { sendCodeBtn.disabled = false; sendCodeBtn.textContent = 'Send code'; }
+            }
+        } else if (err.code === 'functions/unavailable' || err.code === 'functions/internal') {
+            msg = 'Could not check the email code right now. Please try again in a minute.';
         } else if (err.code === 'app/invalid-referral') {
             msg = err.message;
             focusId = 'regRef';
