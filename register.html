@@ -23,6 +23,22 @@
 
   <!-- Styles (version tag forces browsers to load the new file, not an old cached copy) -->
   <link rel="stylesheet" href="register.css?v=20261203">
+  <!-- v7: e-mail code box (kept here so register.css stays unchanged) -->
+  <style>
+    .otp-row{display:flex;gap:10px;align-items:stretch}
+    .otp-row .input-wrapper{flex:1;min-width:0}
+    .otp-row .form-control-custom{letter-spacing:.35em;font-weight:700}
+    .otp-row .form-control-custom::placeholder{letter-spacing:normal;font-weight:500}
+    .btn-send-code{flex:0 0 auto;min-width:118px;padding:0 16px;border-radius:12px;cursor:pointer;
+      background:var(--rnd-green-soft);color:var(--rnd-mint);border:1px solid rgba(52,211,153,.4);
+      font:700 .92rem/1 var(--rnd-font);transition:background .2s,opacity .2s}
+    .btn-send-code:hover:not(:disabled){background:rgba(34,197,94,.22)}
+    .btn-send-code:disabled{opacity:.55;cursor:not-allowed}
+    .otp-hint{font-size:.82rem;color:var(--rnd-muted);margin-top:8px;min-height:1.2em}
+    .otp-hint.ok{color:var(--rnd-mint)}
+    .otp-hint.err{color:var(--rnd-red)}
+    @media (max-width:380px){.btn-send-code{min-width:96px;padding:0 10px;font-size:.85rem}}
+  </style>
 
   <!-- Firebase import map (must be before module script) -->
   <script type="importmap">
@@ -30,7 +46,8 @@
     "imports": {
       "firebase/app": "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js",
       "firebase/auth": "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js",
-      "firebase/database": "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js"
+      "firebase/database": "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js",
+      "firebase/functions": "https://www.gstatic.com/firebasejs/10.7.1/firebase-functions.js"
     }
   }
   </script>
@@ -91,6 +108,19 @@
               <i class="bi bi-envelope input-icon" aria-hidden="true"></i>
               <input type="email" id="regEmail" class="form-control-custom" placeholder="you@example.com" autocomplete="email" inputmode="email" autocapitalize="off" spellcheck="false" required>
             </div>
+          </div>
+
+          <!-- v7: real e-mail needed — 6-digit code -->
+          <div class="form-group">
+            <label class="form-label" for="regOtp">Email Verification Code <span class="required">*</span></label>
+            <div class="otp-row">
+              <div class="input-wrapper">
+                <i class="bi bi-shield-lock input-icon" aria-hidden="true"></i>
+                <input type="text" id="regOtp" class="form-control-custom" placeholder="6-digit code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required aria-describedby="otpHint">
+              </div>
+              <button type="button" class="btn-send-code" id="sendCodeBtn">Send code</button>
+            </div>
+            <div class="otp-hint" id="otpHint" aria-live="polite">Enter your email, press "Send code" and type the code from your inbox (check Spam too).</div>
           </div>
 
           <div class="form-group">
@@ -157,6 +187,6 @@
   </script>
 
   <!-- Firebase + App logic -->
-  <script type="module" src="register.js?v=20261222"></script>
+  <script type="module" src="register.js?v=20261230"></script>
 </body>
 </html>
