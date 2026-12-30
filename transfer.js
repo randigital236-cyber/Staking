@@ -4,6 +4,10 @@
 //   (security-pin.js). The SERVER checks it (5 wrong → 30 min lock).
 //   Forgot PIN = secure e-mail link. Money engine unchanged.
 // ============================================================
+// TRANSFER.JS — v12 (30 Dec 2026): Security PIN + 6-digit E-MAIL CODE.
+//   "Send code" (server function otpSend) e-mails a code that works only for
+//   this wallet + amount + recipient. The server checks PIN and code.
+// ============================================================
 // TRANSFER.JS — v11 (Cloud Functions)
 // v11 (8 Dec 2026): the transfer is done by the SERVER (Cloud Function
 //        transferFunds): transfer password check (5 wrong → 10 min lock),
@@ -60,7 +64,8 @@ import {
     limitToLast
 } from "firebase/database";
 import { getFunctions, httpsCallable } from "firebase/functions";
-import { createPinKit } from "./security-pin.js?v=20261223";
+import { createPinKit } from "./security-pin.js?v=20261230";
+import { mountEmailOtp } from "./email-otp.js?v=20261230";
 
 const firebaseConfig = {
     apiKey: "AIzaSyAz-TLmOhiy-_vHHmIjW8gyIOqTR_PT9o0",
@@ -797,9 +802,15 @@ function openPasswordVerify(details) {
             <span class="value amount">${escapeHtml(details.amount)} ${escapeHtml(details.currency)}</span>
         </div>
     `;
+    const otpHolder = document.getElementById('verifyOtp');
+    if (otpHolder) {
+        if (otpBox) otpBox.destroy();
+        otpBox = mountEmailOtp(otpHolder, { fns, purpose: 'transfer', getParams: () => ({ walletType: details.walletType, amount: details.amount, target: details.recipient.uid }) });
+    }
     openModal('verifyModal');
     setTimeout(() => document.getElementById('verifyPassword')?.focus(), 200);
 }
+let otpBox = null;
 
 async function handlePasswordVerify() {
     const password = String(document.getElementById('verifyPassword').value || '').trim();
@@ -809,6 +820,12 @@ async function handlePasswordVerify() {
 
     if (!/^\d{8}$/.test(password)) {
         errorEl.textContent = 'अपना 8 अंकों का Security PIN डालें';
+        errorEl.classList.add('show');
+        return;
+    }
+    const otpCode = otpBox ? otpBox.value() : '';
+    if (!/^\d{6}$/.test(otpCode)) {
+        errorEl.textContent = '"Send code" दबाएँ और e-mail में आया 6 अंकों का code डालें।';
         errorEl.classList.add('show');
         return;
     }
@@ -847,6 +864,7 @@ async function handlePasswordVerify() {
             walletType: details.walletType,
             amount: details.amount,
             txPin: password,
+            otp: otpCode,
             requestId: details.requestId
         })).data || {};
     } catch (err) {
@@ -862,6 +880,7 @@ async function handlePasswordVerify() {
 
     if (!r.ok) {
         if (r.noPin || r.noPassword) { closeModal('verifyModal'); resetButton(); pinKit.resetCache(); pinKit.ensureSetup({ mandatory: false, reason: 'Transfers need your Security PIN.' }); return; }
+        if (r.needOtp || r.wrongOtp) { if (r.needOtp && otpBox) otpBox.clear(); keepOpen('❌ ' + r.error); if (otpBox) otpBox.focus(); return; }
         if (r.wrongPin || r.pinLocked || r.needPin || /password|attempts|minute|PIN/i.test(r.error || '')) { keepOpen('❌ ' + r.error); document.getElementById('verifyPassword')?.select(); return; }
         closeModal('verifyModal');
         showToast('❌ ' + (r.error || 'Transfer failed. कुछ नहीं कटा।'), 'error');
