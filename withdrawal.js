@@ -1,5 +1,7 @@
 // ============================================================
-// 🔥 WITHDRAWAL PAGE LOGIC - RND STAKING (v12 - Security PIN)
+// 🔥 WITHDRAWAL PAGE LOGIC - RND STAKING (v13 - Security PIN + E-mail code)
+// v13 (30 Dec 2026): every withdrawal needs the 8-digit PIN AND a 6-digit
+//            code e-mailed by the server (otpSend). Both checked by the server.
 // ============================================================
 // v12 (22 Dec 2026):
 //   [SECURITY] The old withdrawal password is replaced by the 8-digit
@@ -64,7 +66,7 @@ import {
     query, orderByKey, limitToLast, onValue
 } from "firebase/database";
 import { getFunctions, httpsCallable } from "firebase/functions";
-import { createPinKit } from "./security-pin.js?v=20261223";
+import { createPinKit } from "./security-pin.js?v=20261230";
 
 // ============================================================
 // 🔥 FIREBASE CONFIG
@@ -744,7 +746,7 @@ async function loginIsFresh() {
 
 function shortHash(h) { return h ? String(h).slice(0, 10) + '…' + String(h).slice(-6) : ''; }
 
-async function runWithdrawal(user, { walletType, amount, address, cfg, saveAddr, pin }) {
+async function runWithdrawal(user, { walletType, amount, address, cfg, saveAddr, pin, otp }) {
     const uid = user.uid;
     const key = `${walletType}|${amount}|${address}`;
     if (!currentAttempt || currentAttempt.key !== key) currentAttempt = { key, requestId: generateRequestId() };
@@ -754,7 +756,7 @@ async function runWithdrawal(user, { walletType, amount, address, cfg, saveAddr,
     let r;
     try {
         r = (await httpsCallable(fns, 'withdrawRequest', { timeout: 130000 })({
-            walletType, amount: roundTo8(amount), address, txPin: pin, requestId,
+            walletType, amount: roundTo8(amount), address, txPin: pin, otp, requestId,
             saveAddress: !!(addressChangeMode || saveAddr)
         })).data || {};
     } catch (err) {
@@ -775,6 +777,7 @@ async function runWithdrawal(user, { walletType, amount, address, cfg, saveAddr,
         if (r.needReauth) return { retry: true, needReauth: true, error: 'For your security, please also enter your account (login) password.' };
         if (r.noPin) return { noPin: true };
         if (r.wrongPin || r.pinLocked || r.needPin) return { retry: true, error: r.error };
+        if (r.needOtp || r.wrongOtp) return { retry: true, otp: true, clearOtp: !!r.needOtp, error: r.error };
         if (r.closed) { showToast('🔒 ' + (r.error || 'This withdrawal is closed right now.'), 'error', 8000); return { done: true }; }
         if (/password|attempts|PIN/i.test(r.error || '')) return { retry: true, error: r.error };
         showToast('❌ ' + (r.error || 'Withdrawal could not be processed. Nothing was deducted.'), 'error', 7000);
@@ -893,7 +896,7 @@ function renderWithdrawalUI() {
 
       <section class="section wd-layout">
         <div class="card-glass">
-          <div class="section-head"><h2><i class="bi bi-arrow-up-circle"></i>Request Withdrawal</h2><span class="secure-pill"><i class="bi bi-shield-check"></i>PIN protected</span></div>
+          <div class="section-head"><h2><i class="bi bi-arrow-up-circle"></i>Request Withdrawal</h2><span class="secure-pill"><i class="bi bi-shield-check"></i>PIN + e-mail code</span></div>
 
           <label class="form-label">1. Withdraw from</label>
           <div class="wd-options" role="radiogroup" aria-label="Select wallet">
@@ -1660,10 +1663,12 @@ function attachWithdrawHandler(user) {
             summaryHtml: pendingSummaryHtml,
             needAccount,
             button: '<i class="bi bi-shield-check"></i> Confirm Withdrawal',
+            text: 'Enter your <b style="color:#4ade80">8-digit Security PIN</b> and the <b style="color:#93c5fd">6-digit code</b> we e-mail you.',
+            otp: { purpose: 'withdraw', getParams: () => ({ walletType, amount: roundTo8(amount), target: address }) },
             onCancel: () => { releaseSubmit(); },
-            onSubmit: async (pin) => {
+            onSubmit: async (pin, otp) => {
                 try {
-                    return await runWithdrawal(user, { walletType, amount, address, cfg, saveAddr, pin });
+                    return await runWithdrawal(user, { walletType, amount, address, cfg, saveAddr, pin, otp });
                 } catch (err) {
                     console.error('Withdrawal error:', err);
                     showToast('⚠️ Unexpected error. If your balance changed, DO NOT submit again — refresh the page to check.', 'warning', 9000);
