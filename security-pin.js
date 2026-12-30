@@ -7,6 +7,10 @@
 //       (saved link, closed tab, other app). Moving between pages inside the
 //       site never asks (pin-alive.js keeps the time fresh on every page).
 //       Withdraw / Transfer still ask the PIN only when sending.
+// v1.4 (30 Dec 2026): the FIRST PIN setup needs the 6-digit e-mail code too.
+// v1.3 (30 Dec 2026): askPin({ otp: { purpose, getParams } }) also shows the
+//       "E-mail code" box (email-otp.js). onSubmit(pin, code) gets both;
+//       the SERVER checks the PIN and the e-mail code.
 // ------------------------------------------------------------
 // One 8-digit Security PIN for Withdraw and Transfer
 // (replaces the old Withdrawal Password and Transfer Password).
@@ -25,6 +29,7 @@
 import { EmailAuthProvider, reauthenticateWithCredential, signOut } from "firebase/auth";
 import { ref, get } from "firebase/database";
 import { httpsCallable } from "firebase/functions";
+import { mountEmailOtp } from "./email-otp.js?v=20261230";
 
 const PIN_RE = /^\d{8}$/;
 
@@ -159,7 +164,7 @@ export function createPinKit({ auth, db, fns, toast }) {
             const o = overlay({
                 icon: 'bi-shield-lock-fill',
                 title: 'Set Your Security PIN',
-                text: `${reason ? esc(reason) + '<br>' : ''}Create an <b style="color:#4ade80">8-digit PIN</b>. It will be needed for every <b>Withdraw</b> and <b>Transfer</b>. Do not share it with anyone — Ran Digital never asks for your PIN.`,
+                text: `${reason ? esc(reason) + '<br>' : ''}Create an <b style="color:#4ade80">8-digit PIN</b> and confirm it with the <b style="color:#93c5fd">code we e-mail you</b>. The PIN opens your dashboard; Withdraw and Transfer need the PIN + an e-mail code. Do not share it with anyone — Ran Digital never asks for your PIN.`,
                 fields: [
                     { id: 'p1', label: 'New PIN (8 digits)', ph: '••••••••', hint: 'Avoid easy PINs like 12345678 or 11111111.' },
                     { id: 'p2', label: 'Re-confirm PIN', ph: '••••••••' },
@@ -169,20 +174,26 @@ export function createPinKit({ auth, db, fns, toast }) {
                 closable: !mandatory,
                 links: mandatory ? [{ html: '<i class="bi bi-box-arrow-right"></i> Logout', fn: async () => { try { await signOut(auth); } catch (_) { /* ignore */ } location.replace('login.html'); } }] : []
             });
-            o.onClose(() => resolve(false));
+            const holder = document.createElement('div');
+            o.q('.rpin-err').before(holder);
+            const otpBox = mountEmailOtp(holder, { fns, purpose: 'pinsetup', getParams: () => ({}) });
+            o.onClose(() => { otpBox.destroy(); resolve(false); });
             o.onGo(async () => {
                 const a = o.val('p1'), b = o.val('p2');
                 if (!PIN_RE.test(a)) return o.err('PIN must be exactly 8 digits.');
                 if (a !== b) return o.err('Both PINs do not match.');
+                const code = otpBox.value();
+                if (!/^\d{6}$/.test(code)) return o.err('Press "Send code" and enter the 6-digit code from your e-mail.');
                 o.err(''); o.busy(true, 'Saving…');
                 try {
                     if (o.visible('acct')) {
                         if (!o.val('acct')) { o.busy(false); return o.err('Please enter your account (login) password.'); }
                         await reauth(o.val('acct'));
                     }
-                    const r = await call('pinSetup', { txPin: a, txPin2: b });
+                    const r = await call('pinSetup', { txPin: a, txPin2: b, otp: code });
+                    if (r.needOtp || r.wrongOtp) { if (r.needOtp) otpBox.clear(); otpBox.focus(); o.busy(false); return o.err(r.error); }
                     if (r.ok || r.exists) {
-                        pinSetCache = true; o.close(true); markOk();
+                        pinSetCache = true; otpBox.destroy(); o.close(true); markOk();
                         say(r.ok ? '✅ Security PIN saved! Keep it secret.' : 'Your PIN is already set.', 'success');
                         resolve(true); return;
                     }
@@ -195,7 +206,7 @@ export function createPinKit({ auth, db, fns, toast }) {
 
     // ---------- ASK PIN (before withdraw / transfer) ----------
     // onSubmit(pin) → { done:true } | { retry:true, error, needReauth, noPin }
-    function askPin({ title, summaryHtml, needAccount = false, button, onSubmit, onCancel, mandatory = false, text }) {
+    function askPin({ title, summaryHtml, needAccount = false, button, onSubmit, onCancel, mandatory = false, text, otp = null }) {
         return new Promise(async (resolve) => {
             if (!(await hasPin())) {
                 const ok = await ensureSetup({ mandatory: false, reason: 'You need a Security PIN first.' });
@@ -218,10 +229,18 @@ export function createPinKit({ auth, db, fns, toast }) {
                        { html: '<i class="bi bi-box-arrow-right"></i> Logout', fn: () => logoutNow() }]
                     : [{ html: '<i class="bi bi-question-circle"></i> Forgot PIN?', fn: (api) => { finished = true; api.close(true); if (onCancel) onCancel(); resolve('cancel'); openForgot(); } }]
             });
-            o.onClose(() => { if (!finished) { finished = true; if (onCancel) onCancel(); resolve('cancel'); } });
+            let otpBox = null;
+            if (otp) {
+                const holder = document.createElement('div');
+                o.q('.rpin-err').before(holder);
+                otpBox = mountEmailOtp(holder, { fns, purpose: otp.purpose, getParams: otp.getParams });
+            }
+            o.onClose(() => { if (otpBox) otpBox.destroy(); if (!finished) { finished = true; if (onCancel) onCancel(); resolve('cancel'); } });
             o.onGo(async () => {
                 const pin = o.val('pin');
                 if (!PIN_RE.test(pin)) return o.err('Please enter your 8-digit PIN.');
+                const code = otpBox ? otpBox.value() : '';
+                if (otpBox && !/^\d{6}$/.test(code)) return o.err('Press "Send code" and enter the 6-digit code from your e-mail.');
                 o.err(''); o.busy(true, 'Processing…');
                 try {
                     if (o.visible('acct')) {
@@ -229,15 +248,16 @@ export function createPinKit({ auth, db, fns, toast }) {
                         await reauth(o.val('acct'));
                         o.show('acct', false);
                     }
-                    const res = (await onSubmit(pin)) || { done: true };
+                    const res = (await onSubmit(pin, code)) || { done: true };
                     if (res.noPin) { pinSetCache = false; finished = true; o.close(true); await ensureSetup({ mandatory: false, reason: 'Please set your Security PIN, then press again.' }); if (onCancel) onCancel(); resolve('cancel'); return; }
                     if (res.retry) {
                         o.busy(false);
                         if (res.needReauth) { o.show('acct', true); setTimeout(() => o.inp('acct').focus(), 30); }
+                        else if (res.otp && otpBox) { if (res.clearOtp) otpBox.clear(); otpBox.focus(); }
                         else { o.inp('pin').value = ''; o.inp('pin').focus(); }
                         return o.err(res.error || 'Please try again.');
                     }
-                    finished = true; o.close(true); resolve('done');
+                    finished = true; if (otpBox) otpBox.destroy(); o.close(true); resolve('done');
                 } catch (e) { o.busy(false); o.err(e && e.message ? e.message : 'Something went wrong. Please try again.'); }
             });
         });
