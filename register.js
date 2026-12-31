@@ -1,5 +1,9 @@
 // ============================================================
-// RND STAKING - REGISTER.JS (v7, 30 Dec 2026)
+// RND STAKING - REGISTER.JS (v7.1, 31 Dec 2026)
+//
+// v7.1: privacy (Rules v41) — the referrer check reads only public fields
+//       (referralCode, uid); old full-record searches are skipped if the
+//       rules do not allow them. Nothing else changed.
 //
 // v7: a REAL e-mail is needed to create an account (stops bot sign-ups).
 //     The member presses "Send code", a 6-digit code comes to the e-mail
@@ -306,12 +310,11 @@ async function readSmall(path) {
 
 async function uidExists(uid) {
     if (!isValidFirebaseKey(uid)) return false;
-    const [code, savedUid, email] = await Promise.all([
-        readSmall(`users/${uid}/referralCode`),
-        readSmall(`users/${uid}/uid`),
-        readSmall(`users/${uid}/email`)
+    const [code, savedUid] = await Promise.all([
+        readSmall(`users/${uid}/referralCode`).catch(() => null),
+        readSmall(`users/${uid}/uid`).catch(() => null)
     ]);
-    return code !== null || savedUid !== null || email !== null;
+    return code !== null || savedUid !== null;
 }
 
 async function resolveUid(identifier) {
@@ -328,28 +331,25 @@ async function resolveUid(identifier) {
     for (const c of candidates) {
         if (!isValidFirebaseKey(c)) continue;
         const [byCode, byName] = await Promise.all([
-            readSmall(`referralCodes/${c}`),
-            readSmall(`usernames/${c}`)
+            readSmall(`referralCodes/${c}`).catch(() => null),
+            readSmall(`usernames/${c}`).catch(() => null)
         ]);
         for (const mapped of [byCode, byName]) {
             if (typeof mapped === 'string' && await uidExists(mapped)) return mapped;
         }
     }
 
-    // 3. Rare fallback: indexed queries (limited to 1 result)
-    const usersRef = ref(db, 'users');
-    for (const c of candidates) {
-        const snap = await get(query(usersRef, orderByChild('referralCode'), equalTo(c), limitToFirst(1)));
-        if (snap.exists()) return Object.keys(snap.val())[0];
-    }
-    const unameSnap = await get(query(usersRef, orderByChild('username'), equalTo(id), limitToFirst(1)));
-    if (unameSnap.exists()) return Object.keys(unameSnap.val())[0];
-
-    // 4. Last resort for unusual old records that have none of the small fields
-    if (isValidFirebaseKey(id)) {
-        const full = await get(ref(db, `users/${id}`));
-        if (full.exists()) return id;
-    }
+    // 3. Rare fallback: indexed queries (limited to 1 result).
+    //    v7.1: Rules v41 may refuse these for members → skipped quietly.
+    try {
+        const usersRef = ref(db, 'users');
+        for (const c of candidates) {
+            const snap = await get(query(usersRef, orderByChild('referralCode'), equalTo(c), limitToFirst(1)));
+            if (snap.exists()) return Object.keys(snap.val())[0];
+        }
+        const unameSnap = await get(query(usersRef, orderByChild('username'), equalTo(id), limitToFirst(1)));
+        if (unameSnap.exists()) return Object.keys(unameSnap.val())[0];
+    } catch (_) { /* not allowed → continue */ }
 
     return null;
 }
