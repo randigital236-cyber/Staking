@@ -1,5 +1,6 @@
 /* =========================================================
-   RND Staking - Login Logic (v2, 2026 redesign)
+   RND Staking - Login Logic (v2.1, 31 Dec 2026: asks for the Google
+   Authenticator code on accounts that have 2-step login switched on)
    Firebase Auth + Realtime Database
 
    What changed vs. the old version:
@@ -21,7 +22,9 @@ import {
   onAuthStateChanged,
   signInWithEmailAndPassword,
   sendPasswordResetEmail,
-  signOut
+  signOut,
+  getMultiFactorResolver,
+  TotpMultiFactorGenerator
 } from "firebase/auth";
 import { getDatabase, ref, get } from "firebase/database";
 
@@ -229,6 +232,10 @@ function resetFormAfterFailure() {
    ========================================================= */
 function loginErrorMessage(code, fallback) {
   switch (code) {
+    case 'app/mfa-cancelled':
+      return 'Login cancelled. The Google Authenticator code is needed for this account.';
+    case 'auth/invalid-verification-code':
+      return 'Wrong Google Authenticator code. Please try again.';
     case 'auth/user-not-found':
     case 'auth/wrong-password':
     case 'auth/invalid-credential':
@@ -272,7 +279,26 @@ if (loginForm) {
     try {
       // v-PIN: every e-mail/password login must enter the Security PIN on the dashboard
       try { localStorage.setItem('rnd_pin_need', '1'); } catch (_) { /* ignore */ }
-      await signInWithEmailAndPassword(auth, email, pass);
+      try {
+        await signInWithEmailAndPassword(auth, email, pass);
+      } catch (mfaErr) {
+        // v2.1: accounts with Google Authenticator (2-step) — ask for the 6-digit code
+        if (mfaErr?.code !== 'auth/multi-factor-auth-required') throw mfaErr;
+        const resolver = getMultiFactorResolver(auth, mfaErr);
+        const hint = resolver.hints.find((h) => h.factorId === TotpMultiFactorGenerator.FACTOR_ID);
+        if (!hint) throw mfaErr;
+        for (let tries = 0; ; tries++) {
+          const code = (prompt('Google Authenticator\n\nType the 6-digit code for "RND Admin":') || '').trim();
+          if (!code) throw Object.assign(new Error('cancelled'), { code: 'app/mfa-cancelled' });
+          try {
+            await resolver.resolveSignIn(TotpMultiFactorGenerator.assertionForSignIn(hint.uid, code));
+            break;
+          } catch (codeErr) {
+            if (codeErr?.code === 'auth/invalid-verification-code' && tries < 2) { alert('Wrong code. Please type the newest code from the app.'); continue; }
+            throw codeErr;
+          }
+        }
+      }
       // Success: onAuthStateChanged checks the account and redirects.
       // Keep the button disabled - no "finally" re-enable here.
     } catch (err) {
