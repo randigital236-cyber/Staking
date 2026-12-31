@@ -1,5 +1,13 @@
 // ============================================================
-// RND STAKING - REFERRALS.JS (v9)
+// RND STAKING - REFERRALS.JS (v10)
+// ============================================================
+// v10 (31 Dec 2026): PRIVACY (Firebase Rules v41)
+//   - Members can no longer read other members' full records.
+//     The list of direct members of you / your team now comes from the
+//     server function teamDirects (it checks that the member really is
+//     in YOUR team). Business numbers are read from the few public
+//     fields (packages, teamBusiness, teamStructure, referralCode).
+//   - Same page, same numbers, same design.
 // ============================================================
 // v9 (11 Dec 2026): LEVELS FROM THE ADMIN PANEL
 //   - Level tabs, level cards and the % per level follow
@@ -58,6 +66,7 @@ import {
     getDatabase, ref, get, onValue, query,
     orderByChild, orderByKey, equalTo, limitToLast, endBefore
 } from "firebase/database";
+import { getFunctions, httpsCallable } from "firebase/functions";
 
 // ============================================================
 // CONFIG
@@ -74,6 +83,8 @@ const firebaseConfig = {
 };
 
 const DOMAIN = "https://staking.rndrandigital.com";
+let teamDirectsFn = null;   // set after initializeApp (v10)
+const directsCache = new Map();   // uid → [{ uid, name, email, joinedAt }]
 const REGISTER_URL = `${DOMAIN}/register.html`;
 
 const PAGE_SIZE = 20;            // commission history per page
@@ -112,6 +123,7 @@ const pctLabel = (l) => (commissionPct[l - 1] !== undefined ? `${commissionPct[l
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
+teamDirectsFn = httpsCallable(getFunctions(app, 'asia-southeast1'), 'teamDirects', { timeout: 60000 });
 
 // Sirf ye chhote fields real-time sune jaate hain (poora user doc nahi)
 const SUMMARY_FIELDS = [
@@ -288,63 +300,41 @@ async function readSmall(path) {
     return snap.exists() ? snap.val() : null;
 }
 
-// OLD method (fallback): indexed search, downloads full records of matches
-async function searchByReferredBy(code) {
-    if (!code) return [];
-    const snap = await get(query(ref(db, 'users'), orderByChild('referredBy'), equalTo(code)));
-    const out = [];
-    snap.forEach(child => {
-        const v = child.val() || {};
-        out.push({
-            uid: child.key,
-            name: v.name || '',
-            email: v.email || '',
-            totalStake: num(v.totalStake),
-            createdAt: v.createdAt || null,
-            referralCode: v.referralCode || child.key,
-            ownBusiness: ownBusinessOf(v.packages),
-            teamBusiness: num(v.teamBusiness),
-            directs: num(v.teamStructure && v.teamStructure.level1)
-        });
-    });
-    return out;
+// v10: direct members come from the server (teamDirects), 50 parents per call
+async function prefetchDirects(uids) {
+    const need = [...new Set(uids)].filter((u) => u && !directsCache.has(u));
+    for (let i = 0; i < need.length; i += 50) {
+        const part = need.slice(i, i + 50);
+        const res = await teamDirectsFn({ uids: part });
+        const d = (res && res.data && res.data.directs) || {};
+        part.forEach((u) => directsCache.set(u, Array.isArray(d[u]) ? d[u] : []));
+    }
 }
 
-// NEW method: small directReferrals list + 2 tiny reads per member
+// Direct members of `parent` + 4 tiny public reads per member
 async function fetchDirectReferrals(parent) {
     const uid = parent.uid;
-    const code = parent.referralCode || uid;
-    const [dr, l1] = await Promise.all([
-        readSmall(`users/${uid}/directReferrals`),
-        readSmall(`users/${uid}/teamStructure/level1`)
-    ]);
-    const entries = dr && typeof dr === 'object' ? Object.entries(dr).filter(([, v]) => v && typeof v === 'object') : [];
-
-    if (entries.length > 0 && entries.length >= num(l1)) {
-        return runPool(entries, FETCH_CONCURRENCY, async ([key, v]) => {
-            const id = v.uid || key;
-            const [pkgs, team, l1m, rc] = await Promise.all([
-                readSmall(`users/${id}/packages`).catch(() => null),
-                readSmall(`users/${id}/teamBusiness`).catch(() => 0),
-                readSmall(`users/${id}/teamStructure/level1`).catch(() => 0),
-                readSmall(`users/${id}/referralCode`)
-            ]);
-            return {
-                uid: id,
-                name: v.name || '',
-                email: v.email || '',
-                createdAt: v.joinedAt || v.createdAt || null,
-                referralCode: rc || id,
-                ownBusiness: ownBusinessOf(pkgs),
-                teamBusiness: num(team),
-                directs: num(l1m)
-            };
-        });
-    }
-
-    // Fallback (old accounts): search by referral code, and by uid if different
-    const lists = await Promise.all([searchByReferredBy(code), code !== uid ? searchByReferredBy(uid) : Promise.resolve([])]);
-    return lists.flat();
+    if (!directsCache.has(uid)) await prefetchDirects([uid]);
+    const entries = directsCache.get(uid) || [];
+    return runPool(entries, FETCH_CONCURRENCY, async (v) => {
+        const id = v.uid;
+        const [pkgs, team, l1m, rc] = await Promise.all([
+            readSmall(`users/${id}/packages`).catch(() => null),
+            readSmall(`users/${id}/teamBusiness`).catch(() => 0),
+            readSmall(`users/${id}/teamStructure/level1`).catch(() => 0),
+            readSmall(`users/${id}/referralCode`).catch(() => null)
+        ]);
+        return {
+            uid: id,
+            name: v.name || '',
+            email: v.email || '',
+            createdAt: v.joinedAt || null,
+            referralCode: rc || id,
+            ownBusiness: ownBusinessOf(pkgs),
+            teamBusiness: num(team),
+            directs: num(l1m)
+        };
+    });
 }
 
 function loadLevelData(level) {
@@ -376,6 +366,7 @@ function loadLevelData(level) {
             const seen = new Set([currentUserId]);
             for (let l = 1; l < level; l++) levels[l].data.forEach(m => seen.add(m.uid));
 
+            await prefetchDirects(parents.map((p) => p.uid));
             const results = await runPool(parents, 4, fetchDirectReferrals);
             const list = [];
             results.forEach(arr => arr.forEach(m => {
@@ -413,6 +404,7 @@ async function showLevel(level) {
 function refreshMembers() {
     gen++;
     clearCache();
+    directsCache.clear();
     ALL_LEVELS.forEach(l => { levels[l] = { status: 'idle', data: [], visible: MEMBERS_PAGE, promise: null }; });
     showLevel(activeLevel);
 }
