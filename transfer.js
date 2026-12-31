@@ -1,4 +1,8 @@
 // ============================================================
+// TRANSFER.JS — v12.1 (31 Dec 2026): privacy (Rules v41). The recipient
+//   is found by the server (findMember): only name / username / referral
+//   code come back. Members' e-mails are no longer read. Rest unchanged.
+// ============================================================
 // TRANSFER.JS — v12 (22 Dec 2026): 8-digit Security PIN
 //   The old transfer password is replaced by the Security PIN
 //   (security-pin.js). The SERVER checks it (5 wrong → 30 min lock).
@@ -266,14 +270,14 @@ function getTodayDate() {
 // ============================================================
 // 👤 User lookup — सिर्फ ज़रूरी छोटे fields पढ़ता है (पूरा user node नहीं)
 // ============================================================
-const PROFILE_FIELDS = ['name', 'username', 'referralCode', 'email', 'banned'];
+const PROFILE_FIELDS = ['name', 'username', 'referralCode', 'banned'];   // v12.1: e-mail is private now (Rules v41)
 
 async function fetchProfile(uid) {
     if (!KEY_SAFE.test(uid)) return null;
     const snaps = await Promise.all(PROFILE_FIELDS.map(f => get(ref(db, `users/${uid}/${f}`))));
     if (!snaps.some(s => s.exists())) return null;
     const str = (s) => (typeof s.val() === 'string' ? s.val() : undefined);
-    const b = snaps[4].val();
+    const b = snaps[3].val();
     return { name: str(snaps[0]), username: str(snaps[1]), referralCode: str(snaps[2]), banned: b === true || b === 'true' };
 }
 
@@ -289,6 +293,18 @@ async function resolveRecipient(identifier) {
         if (!identifier || identifier.length > 64) return null;
         const lower = identifier.toLowerCase();
         const upper = identifier.toUpperCase();
+
+        // 0. v12.1: server lookup (User ID / username / referral code / e-mail).
+        //    Only name / username / referral code come back — never e-mail or balances.
+        try {
+            const r = (await httpsCallable(fns, 'findMember', { timeout: 30000 })({ q: identifier })).data || {};
+            if (r.ok && r.member && KEY_SAFE.test(r.member.uid || '')) {
+                const m = r.member;
+                return { uid: m.uid, profile: { name: m.name || undefined, username: m.username || undefined, referralCode: m.referralCode || undefined, banned: !!m.banned } };
+            }
+            if (r.ambiguous) return { ambiguous: true };
+            if (r.notFound) return null;
+        } catch (e) { console.warn('findMember not available, using old lookup:', e && e.code); }
 
         // 1. Direct UID (4 छोटे reads)
         if (KEY_SAFE.test(identifier)) {
