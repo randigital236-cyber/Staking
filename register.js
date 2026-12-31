@@ -1,5 +1,8 @@
 // ============================================================
-// RND STAKING - REGISTER.JS (v7.1, 31 Dec 2026)
+// RND STAKING - REGISTER.JS (v7.2, 31 Dec 2026)
+//
+// v7.2: clear message when Firebase refuses the new login because the
+//       e-mail code is missing / too old (Identity Platform blocking function).
 //
 // v7.1: privacy (Rules v41) — the referrer check reads only public fields
 //       (referralCode, uid); old full-record searches are skipped if the
@@ -709,6 +712,18 @@ $('registerForm')?.addEventListener('submit', async (e) => {
             msg = 'Too many attempts. Please wait a few minutes and try again.';
         } else if (err.code === 'auth/network-request-failed') {
             msg = 'Network problem. Please check your internet and try again.';
+        } else if (/SIGNUP_CODE_NEEDED/.test(String(err.message || ''))) {
+            // v7.2: Firebase refused the new login (blocking function) — no fresh e-mail code
+            msg = 'Please press "Send code" again and enter the new code from your email.';
+            focusId = 'regOtp';
+            codeSentTo = '';
+            if (otpInput) otpInput.value = '';
+            clearInterval(cooldownTimer);
+            if (sendCodeBtn) { sendCodeBtn.disabled = false; sendCodeBtn.textContent = 'Send code'; }
+            setOtpHint(msg, 'err');
+        } else if (/SIGNUP_BLOCKED/.test(String(err.message || ''))) {
+            msg = 'Temporary / throw-away email addresses are not allowed. Please use your real email.';
+            focusId = 'regEmail';
         } else if (err.code === 'app/otp') {
             msg = err.message;
             focusId = 'regOtp';
