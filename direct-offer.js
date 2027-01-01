@@ -1,5 +1,13 @@
 // ============================================================
-// DIRECT-OFFER.JS — v7 (Happy New Year Offer 2027, settings from Firebase)
+// DIRECT-OFFER.JS — v8 (Happy New Year Offer 2027, settings from Firebase)
+// ------------------------------------------------------------
+// v8 (1 Jan 2027) FIX: purchases of OLD direct members were missed.
+//   The page found old direct members (joined before the directReferrals
+//   list existed) with a search over all users, which Firebase Rules v41
+//   no longer allow for members → they were silently skipped.
+//   Now the server function offerMine counts ALL direct members (old and
+//   new), their $50+ packages bought 1–10 Jan, and records them for the
+//   admin page. If the server cannot be reached the old way is used.
 // ------------------------------------------------------------
 // v7 changes (vs v6) — same database paths, same Firebase Rules:
 //   - "Minimum package" from Offer Settings (config.minPackage) is shown
@@ -52,6 +60,7 @@
 import { initializeApp } from "firebase/app";
 import { getAuth, onAuthStateChanged, signOut } from "firebase/auth";
 import { getDatabase, ref, get, update, runTransaction, query, orderByChild, equalTo, onValue } from "firebase/database";
+import { getFunctions, httpsCallable } from "firebase/functions";
 
 const firebaseConfig = {
     apiKey: "AIzaSyAz-TLmOhiy-_vHHmIjW8gyIOqTR_PT9o0",
@@ -66,6 +75,7 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
+const offerMineFn = httpsCallable(getFunctions(app, "asia-southeast1"), "offerMine", { timeout: 60000 });
 
 // ============================================================
 // 🎯 OFFER — read from Firebase (set in Direct Offer Admin → Offer Settings)
@@ -331,12 +341,22 @@ async function refreshRewards(force = false) {
     loading = true;
     setRefreshing(true);
     try {
-        const members = await loadMembers();
-        earned = compute(members);
+        let fromServer = null;
+        try { fromServer = (await offerMineFn({})).data || null; } catch (se) { console.warn("offerMine not available, using page count:", se && se.code); }
+        if (fromServer && fromServer.ok && fromServer.active) {
+            const list = (fromServer.purchases || []).map((p) => ({
+                purchaseId: p.purchaseId, buyerUid: p.buyerUid, buyerName: p.buyerName, amt: num(p.amt), time: num(p.time),
+                tier: { key: PCT_KEY, reward: num(p.reward), label: `${C.percent}% of package` }
+            }));
+            earned = { total: round2(fromServer.total), business: round2(fromServer.business), counts: { [PCT_KEY]: list.length }, breakdown: { [PCT_KEY]: round2(fromServer.total) }, purchases: list };
+        } else {
+            const members = await loadMembers();
+            earned = compute(members);
+            writeAudit(earned.purchases);
+        }
         rewardsReady = true;
         if (campaignStatus() === "ENDED") writeCache();
         renderOffer();
-        writeAudit(earned.purchases);
     } catch (e) {
         console.error("Rewards load error:", e);
         showToast("Could not load your offer rewards. Tap Refresh.", "error");
